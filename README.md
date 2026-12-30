@@ -9,7 +9,7 @@ A Forge plugin for [MHGU Recomp](https://github.com/morerokk/MHGURecomp) (Monste
 
 Only looks change. Your gear's stats, skills and records stay as they are.
 
-You open it at any Item Box, under **Change Appearance**, or if you're cool, at **Shellmage** in the Hunters' Pub. It works online too, with limited testing done so far: other players who have this mod see your whole look, and everyone else sees your real gear.
+You open it at any Item Box, under **Change Appearance**, or you prefer to talk to someone, at **Shellmage** in the Hunters' Pub. It works online too, with limited testing done so far: other players who have this mod see your whole look, and everyone else sees your real gear.
 
 ## Pictures
 
@@ -28,6 +28,8 @@ You open it at any Item Box, under **Change Appearance**, or if you're cool, at 
 Every zone has its own color. The Whiteout shader makes it the color you picked, and Invert swaps light and dark first:
 
 ![The same long sword with no color, red with Whiteout off, red with Whiteout, and red with Whiteout and Invert](images/whiteout.jpg)
+
+(Invert swaps the white and black values of the pixels, so pieces that start off very dark can be heavily covered while maintaining the texture somewhat)
 
 **Match color** changes only the pixels near a color you pick. On this Dreadking set the red became green, and the metal, leather and horns kept their own colors:
 
