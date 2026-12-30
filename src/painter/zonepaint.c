@@ -32,7 +32,7 @@ extern void ImDrawList_PushTexture(void *dl, MuiTexRef t);
 extern void ImDrawList_PopTexture(void *dl);
 extern unsigned long long forge_graphics_registerTexture(u32 tex, u32 view);
 extern void forge_graphics_unregisterTexture(unsigned long long id);
-#define VERSION "0.24"
+#define VERSION "0.25"
 #define U32(p, o) (*(volatile u32 *)((p) + (o)))
 #define U8(p, o) (*(volatile u8 *)((p) + (o)))
 #define F32(p, o) (*(volatile float *)((p) + (o)))
@@ -487,8 +487,9 @@ static u32 cval(u32 z) { return g_col[z] ? g_col[z] : DEF[z] | C_WHITE; }   // a
 static u32 sval(u32 z) { return g_col[z] ? g_sh[z] : cval(z); }   // the same as it looks right now (a pigment changes)
 static void show_now(void) { for (u32 z = 0; z < NZ; z++) g_sh[z] = pig_on(g_pz[z]) ? (g_col[z] & 0xFF000000u) | pig_see(&g_pig[(g_pz[z] & 0x7F) - 1]) : g_col[z]; }
 static void pick_zone(u32 z) { g_zone = z; to_hsv(cval(z)); }
+static void lists_new(void);
 static const char *mesh_setup(const char *nm, int weap) {   // g_org into the painter's lists; 0 or why not
-    cp((u8 *)g_nm, (const u8 *)nm, 32); Weap = weap; if (g_big && Mt < PM_TB) { mesh_grow(g_bmesh); g_un = g_bun; g_uns = PM_TB; } g_why = mesh_load(g_org, g_orgn); g_gen++; g_una = g_unn = g_act = 0; tex_drop();
+    cp((u8 *)g_nm, (const u8 *)nm, 32); Weap = weap; if (g_big && Mt < PM_TB) { mesh_grow(g_bmesh); g_un = g_bun; g_uns = PM_TB; } g_why = mesh_load(g_org, g_orgn); g_gen++; lists_new(); g_una = g_unn = g_act = 0; tex_drop();
     if (g_why) return g_why;
     if (lock()) {
         u32 b = 0; while (b < 128 && !streq(g_cn[b].nm, g_nm)) b++;
@@ -572,6 +573,7 @@ static u32 g_flat;   // colours only: no pictures, so every zone stands out
 // module puts a function of its own here that does it as native code; without it the plugin does the same itself, slower, and every
 // triangle is a call through the port's ImGui bridge, 2 us each.
 #include "viewcore.h"
+#include "cuts.h"
 EXPORT u32 (*volatile mhgu_mesh_view)(void *dl, VC *q, u32 op);   // 0 = it could not
 static VC Q;
 static u32 g_logsee;
@@ -581,14 +583,31 @@ static u32 vc_run(u32 op) {
     return 1;
 }
 static u32 zkind(u32 c) { return g_flat ? 3 : INV(c) ? 2 : WHITE(c) ? 1 : 0; }
-static void scan(int at) { Q.nt = M.nt; Q.Tr = (u32)Tr; Q.Zn = (u32)Zn; Q.ver = VC_VERSION; Q.nv = M.nv; if (!Q.gw) Q.gw = Q.gh = 1; Q.hl = at >= 0; Q.at = at >= 0 ? (u32)at : 0; Q.tool = g_tool; Q.zone = g_zone; vc_run(VC_SCAN); }
+#ifndef ZP_NOCUT
+#define ZP_NOCUT 0
+#endif
+#ifndef ZP_MODEL
+#define ZP_MODEL 182   // (a test build's first weapon)
+#endif
+static int g_cutw;   // 1: a new piece, not cut yet
+static void lists_new(void) { g_cutw = 1; Cnn = 0; }
+static void lists(void) {   // what the view works on: the piece cut for an exact order (cuts.h), or as it is
+    if (g_cutw) { g_cutw = 0; if (!ZP_NOCUT) cu_make(); }
+    if (Cnn && !mhgu_mesh_view && Cnt > 6000) Cnn = 0;   // (drawn the slow way that is too many)
+    Q.ver = VC_VERSION; Q.nn = Cnn; if (Cnn) { for (u32 i = 0; i < Cnt; i++) Czn[i] = Zn[Par[i]]; }
+#define LS(a, b) (Cnn ? (u32)(a) : (u32)(b))
+    Q.V = LS(Cv, V); Q.Tr = LS(Ct, Tr); Q.Zn = LS(Czn, Zn); Q.nv = LS(Cnv, M.nv); Q.nt = LS(Cnt, M.nt); Q.Sx = LS(Cs[0], Sx); Q.Sy = LS(Cs[1], Sy); Q.Sz = LS(Cs[2], Sz); Q.Sl = LS(Cs[3], Sl);
+    Q.Ord = LS(Co[0], Ord); Q.Ok = LS(Co[1], Ok); Q.Ot = LS(Co[2], Ot); Q.no = Cno; Q.Nd = (u32)Cnd; Q.Nx = (u32)Cnx; Q.Mk = (u32)(Cmk + Cno);
+}
+static u32 own_t(int at) { return Cnn ? Par[at] : (u32)at; }   // the piece's own triangle
+static void scan(int at) { lists(); if (!Q.gw) Q.gw = Q.gh = 1; Q.hl = at >= 0; Q.at = at >= 0 ? (u32)at : 0; Q.tool = g_tool; Q.zone = g_zone; vc_run(VC_SCAN); }
 static int full_tool(u32 at) { return Q.hl && Q.at == at && Q.full; }   // (as of this frame's scan) a click there would unpaint
 static u32 g_small[256 * 224 * 2];   // the grid for pieces that fit without the large room
 static int view_new(const float *nv, MuiRect r, u32 fine) {   // yaw, pitch, middle, size; fine = 0 while it moves
     u32 w = 256, h = 224; if (g_bdep && fine) { w = DW; h = DH; }
     Q.tidy = fine ? 4 : mhgu_mesh_view ? 2 : 1; for (u32 i = 0; i < 64; i++) Q.cut[i] = i < M.nmat && !Weap && cut_out(M.mname[i]);
-    Q.ver = VC_VERSION; Q.V = (u32)V; Q.Tr = (u32)Tr; Q.Sx = (u32)Sx; Q.Sy = (u32)Sy; Q.Sz = (u32)Sz; Q.Sl = (u32)Sl; Q.Ord = (u32)Ord; Q.Ok = (u32)Ok; Q.Ot = (u32)Ot; Q.Zn = (u32)Zn; Q.D = g_bdep ? (u32)g_bdep : (u32)g_small; Q.gw = w; Q.gh = h;
-    Q.nv = M.nv; Q.nt = M.nt; for (int i = 0; i < 3; i++) Q.c[i] = M.c[i]; Q.r = M.r; Q.yaw = nv[0]; Q.pitch = nv[1]; Q.cx = nv[2]; Q.cy = nv[3]; Q.sc = nv[4]; Q.x0 = MX(r.x); Q.y0 = MY(r.y); Q.x1 = MX(r.x + r.w); Q.y1 = MY(r.y + r.h);
+    lists(); Q.D = g_bdep ? (u32)g_bdep : (u32)g_small; Q.gw = w; Q.gh = h;
+    for (int i = 0; i < 3; i++) Q.c[i] = M.c[i]; Q.r = M.r; Q.yaw = nv[0]; Q.pitch = nv[1]; Q.cx = nv[2]; Q.cy = nv[3]; Q.sc = nv[4]; Q.x0 = MX(r.x); Q.y0 = MY(r.y); Q.x1 = MX(r.x + r.w); Q.y1 = MY(r.y + r.h);
     return (int)vc_run(VC_VIEW);
 }
 static void draw_run(u32 k, u32 n, unsigned long long pic, u32 pass, float br) {
@@ -605,7 +624,7 @@ static void draw_run(u32 k, u32 n, unsigned long long pic, u32 pass, float br) {
 }
 static void draw_mesh(int at) {
     V2 w; igGetFontTexUvWhitePixel(&w); Q.wu = w.x; Q.wv = w.y; float pulse = 0.35f + 0.2f * sin_(g_t * 6); int off = at >= 0 && full_tool((u32)at); u32 q = g_zone && !off ? sval(g_zone) : 0xFFFFFF, steps = 0;
-    Q.hl = at >= 0; Q.at = at >= 0 ? (u32)at : 0; Q.tool = g_tool;
+    Q.hl = at >= 0; Q.at = at >= 0 ? (u32)at : 0; Q.tool = g_tool; const u16 *Ord = (const u16 *)Q.Ord, *Ok = (const u16 *)Q.Ok;
     for (u32 k = 0; k < Q.nsee;) {   // runs with the same picture; an inverted one twice: its color, then the picture's light parts in black
         u32 c0 = Ok[Ord[k]], kd = c0 >> 6 & 3, m = c0 & 63, e = k + 1; while (e < Q.nsee && (kd == 2 ? Ok[Ord[e]] == c0 : (Ok[Ord[e]] & 255) == (c0 & 255))) e++;
         unsigned long long id = kd == 3 ? 0 : (kd == 2 ? g_inv : kd == 1 ? g_grey : g_tex)[m];
@@ -613,7 +632,7 @@ static void draw_mesh(int at) {
         if (kd == 2 && id) { draw_run(k, e - k, 0, 0, 1); draw_run(k, e - k, id, 1, 1); steps += 2; } else { draw_run(k, e - k, id, 0, kd == 1 && id ? 1.3f : 1); steps++; }
         k = e;
     }
-    if (g_logsee) { g_logsee = 0; forge_log(1, "[zonepaint] %u of %u triangles in sight, %u layers, %u steps, %s", Q.nsee, M.nt, Q.nlay, steps, mhgu_mesh_view ? "native" : "slow"); }
+    if (g_logsee) { g_logsee = 0; forge_log(1, "[zonepaint] %u of %u triangles in sight, %u layers, %u steps, %s", Q.nsee, Q.nt, Q.nlay, steps, mhgu_mesh_view ? "native" : "slow"); }
 }
 static void lock_view(void) { if (g_state != 2) return; if (g_zoom <= 1) g_msg = "Zoom in first."; else { g_lockv ^= 1; g_msg = ""; } }
 // what was used last, a controller or keyboard and mouse: its buttons are shown, and its alone count (the game's own keys would press two things)
@@ -718,7 +737,7 @@ static void draw_page(u32 pl) {
         if (hot(view) && !g_drag) { if (!lat || lpx != g_px || lpy != g_py) { Q.px = MX(g_px); Q.py = MY(g_py); Q.pr = MS(9); vc_run(VC_HIT); lpick = Q.hit; lpx = g_px; lpy = g_py; lat = 1; } at = lpick; if (at >= 0) scan(at); }
         if (at >= 0 && g_holdb && (g_click || (g_stroke && g_tool == TOOL_TRI))) {
             if (g_click) { act_begin(); g_stroke = 1; g_put = full_tool((u32)at) ? 0 : g_zone; }   // all of it in this zone already: off again
-            u32 n = mesh_apply(g_tool, (u32)at, g_put); if (g_mirror) { int m = mesh_mirror((u32)at); if (m >= 0) n += mesh_apply(g_tool, (u32)m, g_put); }
+            u32 n = mesh_apply(g_tool, own_t(at), g_put); if (g_mirror) { int m = mesh_mirror(own_t(at)); if (m >= 0) n += mesh_apply(g_tool, (u32)m, g_put); }
             if (n) { g_msg = ""; if (g_put && !g_col[g_put]) g_col[g_put] = cval(g_put) | C_SET | C_KEEP; else if (g_put && !(g_col[g_put] & C_SET)) g_msg = "Added to the zone. Its color is off: Apply color shows it."; changed(); }
         }
         TK(2); tex_frame(pl); TK(3); mui_clip_push(view); draw_mesh(at); mui_clip_pop(); TK(4);
@@ -776,7 +795,7 @@ static void draw_page(u32 pl) {
     if (g_colw && (!g_drag || ((u32)(g_t * 20) & 1))) { g_colw = 0; if (g_state == 2 && !g_dirty && !store(0)) g_msg = "The color could not be kept."; else if (g_dirty) g_colw = 1; }
 #ifdef ZP_TEST   // test builds only (NODROP=1: textures held on purpose while the game frees them): up on the d-pad puts the next weapon class into the hunter's hands (its model alone, not the item)
     // down: 120 loads in a row with the weapon on show, every third one a change of class
-    { static u32 k, at, auto_n, seen; static const u8 CL[14] = {7, 2, 3, 4, 6, 0, 8, 9, 10, 11, 12, 13, 14, 1}, MD[14] = {182, 3, 3, 4, 3, 3, 5, 3, 4, 3, 3, 3, 4, 3};
+    { static u32 k, at, auto_n, seen; static const u8 CL[14] = {7, 2, 3, 4, 6, 0, 8, 9, 10, 11, 12, 13, 14, 1}, MD[14] = {ZP_MODEL, 3, 3, 4, 3, 3, 5, 3, 4, 3, 3, 3, 4, 3};
       u32 go = in->dy < 0; if (in->dy > 0 && !auto_n) { auto_n = 120; seen = 0; }
       if (auto_n && !g_step && !at) { if (g_state != 2) { seen = 0; if (g_slot != 7) go_slot(7); } else if (++seen > 12) { seen = 0; auto_n--; if (auto_n % 3 == 0) go = 1; else { tex_drop(); reload(7); } if (auto_n % 20 == 0) forge_log(1, "[zonepaint] TEST %u loads left", auto_n); } }
       if (go && !g_step && !at) { go_slot(0); if (!NODROP) tex_drop(); at = WAIT + 1; }

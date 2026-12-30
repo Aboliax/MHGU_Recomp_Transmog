@@ -38,10 +38,11 @@ static int iv_model(Iv *o, Snap *s) {   // the painter's room gets the model, th
     }
     g_state = 0; int w = o->mod[0] == 'w'; if (mesh_setup(o->nm, w)) return 0; if ((o->cur >> 20 & 7) == 2) arms_near();
     MuiRect v = mui_r(o->r.x + 6, o->r.y + 28, o->r.w - 12, o->r.h - 52); for (u32 i = 0; i < NZ; i++) { g_col[i] = 0; g_pz[i] = 0; Q.kind[i] = 0; } show_now(); scan(-1);
-    float sc = (v.w < v.h * 1.9f ? v.w < v.h ? v.w : v.h : v.h * 1.9f) * (w ? 0.56f : 0.5f), nv[5] = {g_yaw0 + (w ? 0 : 0.45f), g_pitch0 + (w ? 0 : 0.08f), MX(v.x + v.w * 0.5f), MY(v.y + v.h * 0.5f), MS(sc) / M.r}; view_new(nv, v, 1);
-    static u16 to[PM_VB]; for (u32 i = 0; i < M.nv; i++) to[i] = 0xFFFF; u32 vn = 0, tn = 0;
+    float sc = (v.w < v.h * 1.9f ? v.w < v.h ? v.w : v.h : v.h * 1.9f) * (w ? 0.56f : 0.5f), nv[5] = {g_yaw0 + (w ? 0 : 0.45f), g_pitch0 + (w ? 0 : 0.08f), MX(v.x + v.w * 0.5f), MY(v.y + v.h * 0.5f), MS(sc) / M.r}; view_new(nv, v, 1); if (Cnn && Q.nsee > IVT) { Cnn = 0; view_new(nv, v, 1); }
+    const CT *Tr = (const CT *)Q.Tr; const CV *V = (const CV *)Q.V; const u16 *Ord = (const u16 *)Q.Ord, *Ok = (const u16 *)Q.Ok; const float *Sx = (const float *)Q.Sx, *Sy = (const float *)Q.Sy, *Sl = (const float *)Q.Sl;
+    static u16 to[PM_VB]; for (u32 i = 0; i < Q.nv; i++) to[i] = 0xFFFF; u32 vn = 0, tn = 0;
     for (u32 k = Q.nsee > IVT ? Q.nsee - IVT : 0; k < Q.nsee; k++) {   // (drawn in order: when there are too many, the ones farthest away stay out)
-        const PT *a = &Tr[Ord[k]]; u32 nw = 0; for (int j = 0; j < 3; j++) nw += to[a->v[j]] == 0xFFFF; if (vn + nw > IVT) continue; CT *b = &s->t[tn]; memcpy(b, a, sizeof *b);
+        const CT *a = &Tr[Ord[k]]; u32 nw = 0; for (int j = 0; j < 3; j++) nw += to[a->v[j]] == 0xFFFF; if (vn + nw > IVT) continue; CT *b = &s->t[tn]; memcpy(b, a, sizeof *b);
         for (int j = 0; j < 3; j++) { u32 x = a->v[j]; if (to[x] == 0xFFFF) { memcpy(&s->v[vn], &V[x], sizeof(CV)); s->x[vn] = Sx[x]; s->y[vn] = Sy[x]; s->l[vn] = Sl[x]; to[x] = (u16)vn++; } b->v[j] = to[x]; }
         s->ord[tn] = (u16)tn; s->ok[tn] = Ok[Ord[k]]; s->zn[tn++] = 0;
     }
@@ -79,7 +80,7 @@ static void iv_draw(u32 i, MuiRect r, const char *what) {
         forge_log(1, "[zonepaint] TEST %s %s kind %u dye %06X", o->nm, o->mn[k], kind, o->dye & 0xFFFFFF);
 #endif
     }
-    static VC keep; memcpy(&keep, &Q, sizeof Q); V2 w; igGetFontTexUvWhitePixel(&w); Q.wu = w.x; Q.wv = w.y; Q.V = (u32)s->v; Q.Tr = (u32)s->t; Q.Sx = (u32)s->x; Q.Sy = (u32)s->y; Q.Sl = (u32)s->l; Q.Ord = (u32)s->ord; Q.Ok = (u32)s->ok; Q.Zn = (u32)s->zn; Q.nsee = o->n; Q.hl = 0; Q.at = 0; mui_clip_push(mui_r(r.x + 3, r.y + 3, r.w - 6, r.h - 6));
+    static VC keep; memcpy(&keep, &Q, sizeof Q); V2 w; igGetFontTexUvWhitePixel(&w); Q.wu = w.x; Q.wv = w.y; Q.V = (u32)s->v; Q.Tr = (u32)s->t; Q.Sx = (u32)s->x; Q.Sy = (u32)s->y; Q.Sl = (u32)s->l; Q.Ord = (u32)s->ord; Q.Ok = (u32)s->ok; Q.Zn = (u32)s->zn; Q.nsee = o->n; Q.nn = 1; Q.hl = 0; Q.at = 0; mui_clip_push(mui_r(r.x + 3, r.y + 3, r.w - 6, r.h - 6));
     for (u32 k = 0; k < o->n;) {
         u32 m = s->ok[k] & 63, e = k + 1; while (e < o->n && (s->ok[e] & 63) == m) e++; for (u32 q = 0; q < NZ; q++) Q.col[q] = Q.hcol[q] = o->tex[m] ? 0xFFFFFF : 0xB4AFA5; draw_run(k, e - k, o->tex[m], 0, 1.4f);
         if (o->inv[m]) { for (u32 q = 0; q < NZ; q++) Q.col[q] = o->dye & 0xFFFFFF; draw_run(k, e - k, o->inv[m], 0, 1.4f); } k = e;

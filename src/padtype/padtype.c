@@ -14,7 +14,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "engine_module_api.h"
-#define VERSION "0.4"
+#define VERSION "0.5"
 #define GUEST_BASE 0x10000000000ull   // where the port maps the console's memory
 MHGU_ENGINE_MODULE_EXPORT const uint32_t mhgu_engine_module_api = MHGU_ENGINE_MODULE_API;
 enum { EV_JAXIS = 0x600, EV_JBUTTON = 0x603, EV_JADDED = 0x605, EV_AXIS = 0x650, EV_BUTTON = 0x651, EV_ADDED = 0x653 };   // SDL3's event numbers

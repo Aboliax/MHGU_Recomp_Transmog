@@ -14,7 +14,9 @@
 typedef struct { float p[3], n[3], uv[2]; } CV;                          // = PV
 typedef struct { u16 v[3], isl; u8 mesh, mat; u8 two, by; u16 tw; } CT;   // = PT; two: only counts when it faces the viewer (s < 0)
 typedef struct { float x, y, u, v; u32 c; } CD;                          // = ImDrawVert
-#define VC_VERSION 2u
+typedef struct { float n[3], d; u16 in, kid[2], pad; } CN;             // a node of cuts.h's tree: its plane, its triangles, what is before and behind it
+typedef struct { u16 a, b; float s; } CM;                              // a point made by a cut: that far from a to b
+#define VC_VERSION 3u
 enum { VC_VIEW, VC_HIT, VC_FILL, VC_SCAN };   // what the engine module is asked: mhgu_mesh_view(list, VC, op); VC_FILL fills what PrimReserve(list, 3n, 3n) just set aside
 typedef struct {
     u32 ver, V, Tr, Sx, Sy, Sz, Sl, Ord, Ok, Ot, Zn, D, gw, gh;   // D: 2 * gw * gh words of room
@@ -26,18 +28,30 @@ typedef struct {
     // for picking: the point, how far beside it still counts -> the triangle or -1
     // for vc_fill
     u32 k, n, pass, zone, tool, at, hl; float br, wu, wv; u32 pic, col[12], hcol[12];   // Ord[k .. k + n), colors by zone, under the tool; hl: there is something under it
+    u32 Nd, Nx, Mk, nn, no;   // cuts.h: the tree, the next triangle of a node, the made points; nn nodes (0: no tree), no: the points before the made ones
 } VC;
 static float vc_min(float a, float b, float c) { a = a < b ? a : b; return a < c ? a : c; }
 static float vc_max(float a, float b, float c) { a = a > b ? a : b; return a > c ? a : c; }
 static float vc_sin(float a) { a *= 0.15915494f; a -= (float)(int)a; if (a < 0) a += 1; a = a > 0.5f ? a - 1 : a; float b = a < 0 ? -a : a, y = 8 * a - 16 * a * b; b = y < 0 ? -y : y; return 0.775f * y + 0.225f * y * b; }
-static void vc_place(const VC *q) {
+static void vc_place(VC *q) {
     const CV *V = VP(const CV, q->V); const CT *Tr = VP(const CT, q->Tr); float *Sx = VP(float, q->Sx), *Sy = VP(float, q->Sy), *Sz = VP(float, q->Sz), *Sl = VP(float, q->Sl);
     float cw = vc_sin(q->yaw + 1.5707963f), sw = vc_sin(q->yaw), cp_ = vc_sin(q->pitch + 1.5707963f), sp = vc_sin(q->pitch), cx = q->cx, cy = q->cy, sc = q->sc;
-    for (u32 i = 0; i < q->nv; i++) {
+    u32 no = q->nn ? q->no : q->nv;
+    for (u32 i = 0; i < no; i++) {
         const CV *v = &V[i]; float x = v->p[0] - q->c[0], y = v->p[1] - q->c[1], z = v->p[2] - q->c[2], a = x * cw + z * sw, b = z * cw - x * sw;
         Sx[i] = cx + a * sc; Sy[i] = cy - (y * cp_ - b * sp) * sc; Sz[i] = b * cp_ + y * sp;
         float nb = v->n[2] * cw - v->n[0] * sw, nx = v->n[0] * cw + v->n[2] * sw, ny = v->n[1] * cp_ - nb * sp, nz = nb * cp_ + v->n[1] * sp;
         float l = (nz < 0 ? -nz : nz) * 0.72f + ny * 0.2f - nx * 0.12f; Sl[i] = l < 0 ? 0.34f : l > 1 ? 1.0f : 0.34f + 0.66f * l;
+    }
+    if (q->nn) {   // the tree gives the order, far to near
+        const CM *K = VP(const CM, q->Mk); for (u32 i = no; i < q->nv; i++) { const CM *m = &K[i - no]; u32 a = m->a, b = m->b; float t = m->s; Sx[i] = Sx[a] + (Sx[b] - Sx[a]) * t; Sy[i] = Sy[a] + (Sy[b] - Sy[a]) * t; Sz[i] = Sz[a] + (Sz[b] - Sz[a]) * t; Sl[i] = Sl[a] + (Sl[b] - Sl[a]) * t; }
+        const CN *N = VP(const CN, q->Nd); const u16 *Nx = VP(const u16, q->Nx); u16 *O = VP(u16, q->Ord), st[258]; u32 top = 0, n = 0; float dx = -sw * cp_, dy = sp, dz = cw * cp_;   // (towards the viewer)
+        for (u32 at = 0; at != 0xFFFF || top;) {
+            if (at != 0xFFFF) { u32 f = N[at].n[0] * dx + N[at].n[1] * dy + N[at].n[2] * dz >= 0; if (top > 256) break; st[top++] = (u16)at; at = N[at].kid[f]; continue; }   // what is behind this plane first
+            at = st[--top]; for (u32 t = N[at].in; t != 0xFFFF; t = Nx[t]) O[n++] = (u16)t;
+            u32 f = N[at].n[0] * dx + N[at].n[1] * dy + N[at].n[2] * dz >= 0; at = N[at].kid[!f];
+        }
+        q->nsee = n; return;
     }
     u16 *k = VP(u16, q->Ok), *tmp = VP(u16, q->Ot), *Ord = VP(u16, q->Ord); float s = 16000.0f / q->r; u32 nt = q->nt;   // two counting passes on a 16-bit depth
     for (u32 i = 0; i < nt; i++) { float z = (Sz[Tr[i].v[0]] + Sz[Tr[i].v[1]] + Sz[Tr[i].v[2]]) * (1.0f / 3); int d = (int)(z * s) + 32768; k[i] = (u16)(d < 0 ? 0 : d > 65535 ? 65535 : d); }
@@ -63,15 +77,26 @@ static int vc_ras(const VC *q, const CT *t, Ras *r) {
 #define RAS_CELLS(r, body) for (int y = (r).Y0; y <= (r).Y1; y++) { \
     float u_ = ((r).bx - (r).ax) * ((float)y - (r).ay) - ((r).by - (r).ay) * ((float)(r).X0 - (r).ax), v_ = ((r).cx - (r).bx) * ((float)y - (r).by) - ((r).cy - (r).by) * ((float)(r).X0 - (r).bx), w_ = ((r).ax - (r).cx) * ((float)y - (r).cy) - ((r).ay - (r).cy) * ((float)(r).X0 - (r).cx); \
     for (int x = (r).X0; x <= (r).X1; x++) { if (u_ >= 0 && v_ >= 0 && w_ >= 0) { u32 cell = (u32)y * q->gw + (u32)x; body } u_ -= (r).by - (r).ay; v_ -= (r).cy - (r).by; w_ -= (r).ay - (r).cy; } }
+// every cell the triangle touches, its edges a little wider: what decides which one is drawn later must not miss a thin one
+#define RAS_TOUCH(q, t, body) { const float *X_ = VP(const float, (q)->Sx), *Y_ = VP(const float, (q)->Sy); float kx_ = (float)(q)->gw / ((q)->x1 - (q)->x0), ky_ = (float)(q)->gh / ((q)->y1 - (q)->y0), px_[3], py_[3]; \
+    for (int j = 0; j < 3; j++) { px_[j] = (X_[(t)->v[j]] - (q)->x0) * kx_; py_[j] = (Y_[(t)->v[j]] - (q)->y0) * ky_; } \
+    float ylo_ = vc_min(py_[0], py_[1], py_[2]) - 0.05f, yhi_ = vc_max(py_[0], py_[1], py_[2]) + 0.05f; if (yhi_ >= 0 && ylo_ < (float)(q)->gh) { \
+    int y0_ = ylo_ <= 0 ? 0 : (int)ylo_, y1_ = yhi_ >= (float)(q)->gh ? (int)(q)->gh - 1 : (int)yhi_; \
+    for (int y = y0_; y <= y1_; y++) { float a_ = (float)y - 0.05f, b_ = (float)y + 1.05f, lo_ = 1e9f, hi_ = -1e9f; \
+        for (int j = 0; j < 3; j++) { int k_ = j == 2 ? 0 : j + 1; float xa = px_[j], ya = py_[j], xb = px_[k_], yb = py_[k_]; if (ya > yb) { float f_ = xa; xa = xb; xb = f_; f_ = ya; ya = yb; yb = f_; } if (yb < a_ || ya > b_) continue; \
+            float g_ = yb - ya > 1e-6f ? (xb - xa) / (yb - ya) : 0, u_ = ya < a_ ? xa + (a_ - ya) * g_ : xa, w_ = yb > b_ ? xa + (b_ - ya) * g_ : xb; if (u_ < lo_) lo_ = u_; if (u_ > hi_) hi_ = u_; if (w_ < lo_) lo_ = w_; if (w_ > hi_) hi_ = w_; } \
+        lo_ -= 0.05f; hi_ += 0.05f; if (hi_ < 0 || lo_ >= (float)(q)->gw) continue; int x0__ = lo_ <= 0 ? 0 : (int)lo_, x1__ = hi_ >= (float)(q)->gw ? (int)(q)->gw - 1 : (int)hi_; \
+        for (int x = x0__; x <= x1__; x++) { u32 cell = (u32)y * (q)->gw + (u32)x; body } } } }
 #define RAS_Z(r) ((r).z0 + (r).za * (float)x + (r).zb * (float)y)
 static void vc_see(VC *q) {   // to the front of Ord: not what is outside the window or turned away, nor what is too small to see or behind others
     const CT *Tr = VP(const CT, q->Tr); const float *Sx = VP(const float, q->Sx), *Sy = VP(const float, q->Sy), *Sz = VP(const float, q->Sz); u16 *Ord = VP(u16, q->Ord), *Ot = VP(u16, q->Ot); float *D = VP(float, q->D);
-    int many = q->nt > 3000, W = (int)q->gw, H = (int)q->gh; u32 cells = q->gw * q->gh, n = 0; float kx = (float)W / (q->x1 - q->x0), ky = (float)H / (q->y1 - q->y0), mar = q->r * 0.012f; Ras r;
-    for (u32 i = 0; i < q->nt; i++) {
+    int many = q->nt > 3000, W = (int)q->gw, H = (int)q->gh; u32 cells = q->gw * q->gh, n = 0; float kx = (float)W / (q->x1 - q->x0), ky = (float)H / (q->y1 - q->y0), mar = q->r * 0.012f; Ras r; u32 all = q->nn ? q->nsee : q->nt; if (q->nn) many = 0;
+    for (u32 i = 0; i < all; i++) {
         u32 t = Ord[i], a = Tr[t].v[0], b = Tr[t].v[1], c = Tr[t].v[2]; float ax = Sx[a], ay = Sy[a], bx = Sx[b], by = Sy[b], cx = Sx[c], cy = Sy[c];
         float s = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay); if ((many && s < 0.3f && s > -0.3f) || (Tr[t].two && s > 0)) continue;
         if (vc_max(ax, bx, cx) >= q->x0 && vc_min(ax, bx, cx) <= q->x1 && vc_max(ay, by, cy) >= q->y0 && vc_min(ay, by, cy) <= q->y1) Ord[n++] = (u16)t;
     }
+    if (q->nn) { q->nsee = n; return; }   // (the order is right: what is hidden is drawn over)
     for (u32 i = 0; i < cells; i++) D[i] = -1e9f;
     for (u32 i = n; i-- > 0;) { const CT *t = &Tr[Ord[i]]; if (q->cut[t->mat & 63] || !vc_ras(q, t, &r)) continue; RAS_CELLS(r, float z = RAS_Z(r); if (z > D[cell]) D[cell] = z;) }
     q->nsee = 0;
@@ -107,26 +132,34 @@ static void vc_see(VC *q) {   // to the front of Ord: not what is outside the wi
     for (u32 i = 0; i < n; i++) Ord[i] = Ot[o0[i]];
 }
 static void vc_layers(VC *q) {
-    const CT *Tr = VP(const CT, q->Tr); const u8 *Zn = VP(const u8, q->Zn); u16 *Ord = VP(u16, q->Ord), *Ok = VP(u16, q->Ok), *Ot = VP(u16, q->Ot); u32 *L = VP(u32, q->D); Ras r; q->nlay = 0;
-    for (u32 i = 0; i < q->gw * q->gh; i++) L[i] = 0;   // the topmost code of each cell + 1
-    for (u32 i = 0; i < q->nsee; i++) {
-        u32 t = Ord[i], kd = q->kind[Zn[t]], key = kd == 3 ? 0xC0 : kd << 6 | (Tr[t].mat & 63), lay = 0, one = 0, in = (u32)vc_ras(q, &Tr[t], &r);
+    const CT *Tr = VP(const CT, q->Tr); const u8 *Zn = VP(const u8, q->Zn); u16 *Ord = VP(u16, q->Ord), *Ok = VP(u16, q->Ok), *Ot = VP(u16, q->Ot); u32 *L = VP(u32, q->D), *L2 = L + q->gw * q->gh; Ras r; q->nlay = 0;
+  for (u32 from_ = 0, to_ = q->nsee, i = 0; from_ < q->nsee; from_ = to_, to_ = q->nsee) {   // (all at once, or a new start where the layers run out)
+    for (u32 c = 0; c < q->gw * q->gh * (q->nn ? 2 : 1); c++) L[c] = 0;   // the topmost code of each cell + 1
+    for (i = from_; i < to_; i++) {
+        u32 t = Ord[i], kd = q->kind[Zn[t]], key = kd == 3 ? 0xC0 : kd << 6 | (Tr[t].mat & 63), lay = 0, one = 0, in = !q->nn && vc_ras(q, &Tr[t], &r);
 #define UNDER(e) { u32 o = (e); if (o) { o--; u32 n = (o >> 8) + ((o & 255) != key || kd == 2); if (n > lay) lay = n; } }
         if (in) { RAS_CELLS(r, one = 1; UNDER(L[cell])) }
+        if (q->nn) {   // (inverted: its neighbour touches the same cells and may share the layer; what covers the same cells may not)
+            RAS_TOUCH(q, &Tr[t], one = 1; u32 o = L[cell]; if (o) { o--; u32 n = (o >> 8) + ((o & 255) != key); if (n > lay) lay = n; })
+            in = kd == 2 && vc_ras(q, &Tr[t], &r); if (in) { RAS_CELLS(r, UNDER(L2[cell])) }
+        }
         u32 mid = 0; if (!one) {   // smaller than a cell: the one it is in
             const float *Sx = VP(const float, q->Sx), *Sy = VP(const float, q->Sy); int x = (int)((Sx[Tr[t].v[0]] - q->x0) * (float)q->gw / (q->x1 - q->x0)), y = (int)((Sy[Tr[t].v[0]] - q->y0) * (float)q->gh / (q->y1 - q->y0));
             if (x >= 0 && y >= 0 && x < (int)q->gw && y < (int)q->gh) { mid = (u32)y * q->gw + (u32)x + 1; UNDER(L[mid - 1]) }
         }
+        if (lay > 254 && q->nn) { to_ = i; break; }
         if (lay > 254) lay = 254; if (lay + 1 > q->nlay) q->nlay = lay + 1;
         u32 code = lay << 8 | key; Ok[t] = (u16)code;
-        if (one) { RAS_CELLS(r, if (L[cell] < code + 1) L[cell] = code + 1;) } else if (mid && L[mid - 1] < code + 1) L[mid - 1] = code + 1;
+        if (q->nn) { RAS_TOUCH(q, &Tr[t], if (L[cell] < code + 1) L[cell] = code + 1;) if (in) { RAS_CELLS(r, if (L2[cell] < code + 1) L2[cell] = code + 1;) } }
+        else if (one) { RAS_CELLS(r, if (L[cell] < code + 1) L[cell] = code + 1;) } else if (mid && L[mid - 1] < code + 1) L[mid - 1] = code + 1;
     }
     for (int p = 0; p < 2; p++) {   // by layer, then picture; far to near stays within one
         u16 *from = p ? Ot : Ord, *to = p ? Ord : Ot; u32 cnt[256]; for (u32 i = 0; i < 256; i++) cnt[i] = 0;
-        for (u32 i = 0; i < q->nsee; i++) cnt[Ok[from[i]] >> 8 * p & 255]++;
-        for (u32 i = 0, a = 0; i < 256; i++) { u32 c = cnt[i]; cnt[i] = a; a += c; }
-        for (u32 i = 0; i < q->nsee; i++) { u32 t = from[i]; to[cnt[Ok[t] >> 8 * p & 255]++] = (u16)t; }
+        for (u32 i = from_; i < to_; i++) cnt[Ok[from[i]] >> 8 * p & 255]++;
+        for (u32 i = 0, a = from_; i < 256; i++) { u32 c = cnt[i]; cnt[i] = a; a += c; }
+        for (u32 i = from_; i < to_; i++) { u32 t = from[i]; to[cnt[Ok[t] >> 8 * p & 255]++] = (u16)t; }
     }
+  }
 }
 static void vc_view(VC *q) { vc_place(q); vc_see(q); vc_layers(q); }
 static int vc_pick(const VC *q, float x, float y) {   // the nearest triangle under a point, -1 none
@@ -161,11 +194,22 @@ static void vc_scan(VC *q) {
     q->sum = h; q->full = f;
 }
 static void vc_hit(VC *q) { q->hit = vc_pick(q, q->px, q->py); if (q->hit < 0) q->hit = vc_near(q, q->px, q->py, q->pr); }
+static float vc_inv(float a) { union { float f; u32 u; } x; x.f = a; x.u = 0x5F3759DFu - (x.u >> 1); return x.f * (1.5f - 0.5f * a * x.f * x.f); }   // 1 / square root
+// Where a cut ends on the side of an uncut neighbour, the graphics card's rounding (1 / 256 pixel) leaves holes of a pixel: every edge goes out by VC_WIDE.
+#ifndef VC_WIDE
+#define VC_WIDE 0.02f
+#endif
+static void vc_wide(const float *Sx, const float *Sy, const CT *t, float *gx, float *gy) {
+    float x[3], y[3], nx[3], ny[3]; for (int j = 0; j < 3; j++) { x[j] = Sx[t->v[j]]; y[j] = Sy[t->v[j]]; } float s = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]); if (s == 0) return; s = s < 0 ? -1 : 1;
+    for (int j = 0; j < 3; j++) { int k = j == 2 ? 0 : j + 1; float ex = x[k] - x[j], ey = y[k] - y[j], l = ex * ex + ey * ey; if (l < 1e-9f) return; l = s * vc_inv(l); nx[j] = ey * l; ny[j] = -ex * l; }   // outwards from the edge j .. j + 1
+    for (int j = 0; j < 3; j++) { int k = j ? j - 1 : 2; float d = 1 + nx[j] * nx[k] + ny[j] * ny[k]; d = VC_WIDE / (d < 0.02f ? 0.02f : d); gx[j] = (nx[j] + nx[k]) * d; gy[j] = (ny[j] + ny[k]) * d; }
+}
 static void vc_fill(const VC *q, CD *o) {   // three vertices each for Ord[k .. k + n)
     const CT *Tr = VP(const CT, q->Tr); const CV *V = VP(const CV, q->V); const u8 *Zn = VP(const u8, q->Zn); const u16 *Ord = VP(const u16, q->Ord);
     const float *Sx = VP(const float, q->Sx), *Sy = VP(const float, q->Sy), *Sl = VP(const float, q->Sl); const CT *at = q->hl ? &Tr[q->at] : 0;
     for (u32 i = q->k; i < q->k + q->n; i++) {
         const CT *t = &Tr[Ord[i]]; u32 z = Zn[Ord[i]], h = at && vc_in(q, t, at), c = h ? q->hcol[z] : q->col[z];
-        for (int j = 0; j < 3; j++, o++) { u32 v = t->v[j]; o->x = Sx[v]; o->y = Sy[v]; o->u = q->pic ? V[v].uv[0] : q->wu; o->v = q->pic ? V[v].uv[1] : q->wv; o->c = q->pass ? 0xFF000000u : vc_shade(c, Sl[v] * q->br); }
+        float gx[3] = {0, 0, 0}, gy[3] = {0, 0, 0}; if (q->nn) vc_wide(Sx, Sy, t, gx, gy);
+        for (int j = 0; j < 3; j++, o++) { u32 v = t->v[j]; o->x = Sx[v] + gx[j]; o->y = Sy[v] + gy[j]; o->u = q->pic ? V[v].uv[0] : q->wu; o->v = q->pic ? V[v].uv[1] : q->wv; o->c = q->pass ? 0xFF000000u : vc_shade(c, Sl[v] * q->br); }
     }
 }
