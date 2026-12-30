@@ -144,7 +144,6 @@ In Gear Painting:
 
 - [MHGU Recomp](https://github.com/morerokk/MHGURecomp) by Rokk. `engine_module_api.h` is taken from it (MIT License, see `src/whiteout/LICENSE-MHGURecomp.txt`).
 - [Forge](https://github.com/Fexty12573/forge) by Fexty, the plugin API this mod uses.
-- Layered Gear by popzol gave the idea of layered looks for MHGU. No code of it is used here.
 
 ## License
 
