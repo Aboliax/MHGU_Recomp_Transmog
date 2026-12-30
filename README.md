@@ -9,6 +9,34 @@ A Forge plugin for [MHGU Recomp](https://github.com/morerokk/MHGURecomp) (Monste
 
 Only looks change. Your gear's stats, skills and records stay as they are.
 
+You open it at any Item Box, under **Change Appearance**. It should work online too, though that has had limited testing: the looks are only for your own screen, and other players see your real gear.
+
+## Pictures
+
+**Transmog**, with male and female pieces mixed on one hunter. (The added sets in this list come from other mods. You see the sets your own game has.)
+
+![Transmog page: a list of armor sets, the hunter wearing the look, and the pieces chosen](images/transmog.jpg)
+
+**Gear Painting** gives a zone its own color. The Whiteout shader makes it the color you picked, and Invert swaps light and dark first:
+
+![The same long sword with no color, red with Whiteout off, red with Whiteout, and red with Whiteout and Invert](images/whiteout.jpg)
+
+**Glow** on the same blade:
+
+![A long sword with a glowing red blade](images/glow.jpg)
+
+**Pigments** that run through colors of your choice:
+
+![Pigments page: a rainbow pigment with its eight colors](images/pigments.jpg)
+
+**Customization**, here with a skin color of your own:
+
+![Customization page: name, gender, face, skin, hair and more](images/customization.jpg)
+
+**Body shape** has sliders and two presets, the game's own shape and one after Monster Hunter Online:
+
+![A hunter from the front and the side, with the default shape and with the Online preset](images/body.jpg)
+
 ## What you need
 
 - **MHGU Recomp on Windows.** Tested with version 0.22.2. Newer versions have not been tested yet.
@@ -79,7 +107,7 @@ In Gear Painting:
 ## Good to know
 
 - The Item Box list's own rows (clothing, hairstyle, features, eye color) moved to the Customization page. **Change Armor Pigment** is left out, because a zone's color replaces it.
-- Other players see your real gear, not your transmog or paint.
+- Online play should work, with limited testing done so far. Other players see your real gear, not your transmog or paint.
 - If another hunter near you wears the same piece, newly painted zones show up after the next loading screen.
 - Everything is kept in files of its own beside your save: `zonepaint.bin`, `pigments.bin`, `looks.bin`, `custom.bin` and `bodyshape.ini`. Name, gender, face and the other choices the game itself offers are written to your normal save.
 - To uninstall, delete `mods\zone-painter` and the `whiteout` and `padtype` folders, and take their lines out of `load_order.txt` and `enabled.txt`.
