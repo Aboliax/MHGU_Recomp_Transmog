@@ -32,7 +32,7 @@ extern void ImDrawList_PushTexture(void *dl, MuiTexRef t);
 extern void ImDrawList_PopTexture(void *dl);
 extern unsigned long long forge_graphics_registerTexture(u32 tex, u32 view);
 extern void forge_graphics_unregisterTexture(unsigned long long id);
-#define VERSION "0.22"
+#define VERSION "0.23"
 #define U32(p, o) (*(volatile u32 *)((p) + (o)))
 #define U8(p, o) (*(volatile u8 *)((p) + (o)))
 #define F32(p, o) (*(volatile float *)((p) + (o)))
@@ -416,6 +416,7 @@ static void changed(void);
 static const char *g_msg = "", *g_why = ""; static char g_nm[32]; static u8 g_org_[CMAX] __attribute__((aligned(4))), *g_org = g_org_; static u32 g_orgn;
 static u32 g_col[NZ], g_sh[NZ]; static u8 g_pz[NZ]; static float g_h, g_s, g_v;   // this piece's colours; the picked one as hue, saturation, brightness
 static float g_px = 250, g_py = 360, g_mx, g_my, g_yaw, g_yaw0, g_pitch0, g_pitch, g_zoom = 1, g_oy, g_apply;
+static u32 g_sgk = 6, g_sgl;   // Suggest zones: how many; the piece (g_gen) whose last action it was
 static u32 g_gen;   // counts the pieces loaded
 static u8 g_un_[UNDO][PM_T], *g_un = g_un_[0]; static u32 g_uns = PM_T; static u32 g_unc[UNDO][NZ]; static u8 g_unp[UNDO][NZ]; static u32 g_una, g_unn, g_act, g_put;   // the piece before each action: zones and colors; an action is open; what the held button puts on
 static const u32 DEF[NZ] = {0xFFFFFF, 0xE03C3C, 0x3C78E0, 0x46B450, 0xE6BE32, 0x9650D2, 0xE67828, 0x32BEBE, 0xE678B4, 0x8C5A32, 0xB4E678};
@@ -521,12 +522,12 @@ static void page_piece(u32 pl) {   // make the slot's worn piece the one painted
     g_state = 2; g_lockv = 0; g_yaw = g_yaw0; g_pitch = g_pitch0; g_zoom = 1; g_oy = 0; pick_zone(g_zone ? g_zone : 1);
     forge_log(1, "[zonepaint] painting %s: %u points, %u triangles, %u islands%s", g_nm, M.nv, M.nt, M.nisl, fix ? ", the other sides painted too" : ""); if (fix) changed();
 }
-static void act_begin(void) { cp(g_un + g_una * g_uns, Zn, M.nt); for (u32 i = 0; i < NZ; i++) { g_unc[g_una][i] = g_col[i]; g_unp[g_una][i] = g_pz[i]; } g_una = (g_una + 1) % UNDO; if (g_unn < UNDO) g_unn++; g_act = 1; }
+static void act_begin(void) { cp(g_un + g_una * g_uns, Zn, M.nt); for (u32 i = 0; i < NZ; i++) { g_unc[g_una][i] = g_col[i]; g_unp[g_una][i] = g_pz[i]; } g_una = (g_una + 1) % UNDO; if (g_unn < UNDO) g_unn++; g_act = 1; g_sgl = 0; }
 static int un_top(u32 *z, u32 *c) { u32 k = (g_una + UNDO - 1) % UNDO; *z = *c = 0; for (u32 i = 0; i < M.nt; i++) if (Zn[i] != g_un[k * g_uns + i]) { *z = 1; break; } for (u32 i = 0; i < NZ; i++) if (g_col[i] != g_unc[k][i] || g_pz[i] != g_unp[k][i]) *c = 1; return *z || *c; }
 static void act_end(void) { u32 z, c; if (g_act && g_unn && !un_top(&z, &c)) { g_una = (g_una + UNDO - 1) % UNDO; g_unn--; } g_act = 0; }   // the button is up: an action that changed nothing is none
 static void changed(void) { g_dirty = 1; g_apply = 0.7f; }
 static void undo(void) {   // the last action of any kind on this piece
-    u32 z, c, gm = glow_mask(g_col); act_end(); g_stroke = g_drag = 0; if (!g_unn) { g_msg = "Nothing to undo."; return; }
+    u32 z, c, gm = glow_mask(g_col); g_sgl = 0; act_end(); g_stroke = g_drag = 0; if (!g_unn) { g_msg = "Nothing to undo."; return; }
     un_top(&z, &c); g_una = (g_una + UNDO - 1) % UNDO; g_unn--; cp(Zn, g_un + g_una * g_uns, M.nt); for (u32 i = 0; i < NZ; i++) { g_col[i] = g_unc[g_una][i]; g_pz[i] = g_unp[g_una][i]; }
     pick_zone(g_zone); g_msg = z ? "Undone: the last painting." : "Undone: the last color change."; if (z || gm != glow_mask(g_col)) changed(); if (c) g_colw = 1;
 }
@@ -671,6 +672,7 @@ static void strip(const Hint *h, u32 n, const char *busy) {
 #include "viewer.h"
 static u32 g_ivtown;
 #include "itemview.h"
+#include "sugpage.h"
 #include "transmog.h"
 static u32 other_sex(u32 pl, u32 slot) { return slot < 5 && (pl == g_lpl || pl == g_pvh || !g_lpl) ? g_flp[pl != g_lpl] >> slot & 1 : 0; }
 #ifdef TIMING
@@ -722,12 +724,17 @@ static void draw_page(u32 pl) {
         TK(2); tex_frame(pl); TK(3); mui_clip_push(view); draw_mesh(at); mui_clip_pop(); TK(4);
     } else mui_text(vx, vy - 10, 17, 0xFFFFFFFFu, MUI_CENTRE, g_state == 1 ? "Reading the piece..." : g_why);
     // the tools
-    static const char *const TN[3] = {"Island", "Triangle", "Mesh"}, *const TH[3] = {"Paints a whole connected part of the piece.", "Paints one triangle. Hold the button and move to paint more.", "Paints everything that shares one model part."};
+    static const char *const TN[2] = {"Island", "Triangle"}, *const TH[2] = {"Paints a whole connected part of the piece.", "Paints one triangle. Hold the button and move to paint more."};
+    sg_frame();
     g_window(side, "Tool"); x = 842; y = 78; const float w = 406, X = 834, W = 422, H2 = 209; key(x, y + 3, 22, MUI_BTN_NORTH);
-    for (u32 i = 0; i < 3; i++) if (button(mui_r(x + 32 + 125 * (float)i, y, 124, 28), TN[i], g_tool == i, TH[i])) g_tool = i;
+    for (u32 i = 0; i < 2; i++) if (button(mui_r(x + 32 + 88 * (float)i, y, 86, 28), TN[i], g_tool == i, TH[i])) g_tool = i;
     if (button_k(mui_r(x, y + 31, 202, 28), "Undo", MUI_BTN_WEST, "Takes back the last thing you did to this piece: painting, a color or a switch.") && g_state == 2) undo();
     if (button(mui_r(x + 204, y + 31, 202, 28), "Clear all", 0, "Takes all zones off this piece. Undo brings them back.") && g_state == 2) { act_begin(); for (u32 i = 0; i < M.nt; i++) Zn[i] = 0; g_msg = "Zones cleared. Undo brings them back."; changed(); }
-    if (row(mui_r(X, y + 62, W, 30), "Mirror", (int)g_mirror, "Paints the same part on the other side too.")) g_mirror ^= 1;
+    if (row(mui_r(X + 213, y - 1, H2, 30), "Mirror", (int)g_mirror, "Paints the same part on the other side too.")) g_mirror ^= 1;
+    static const char *const SN[11] = {"", "", "2 zones", "3 zones", "4 zones", "5 zones", "6 zones", "7 zones", "8 zones", "9 zones", "10 zones"};
+    if (button(mui_r(x, y + 62, 202, 28), "Suggest zones", g_sg.st != 0, "A first guess for the whole piece, by color and shape. Undo takes it back.")) sg_go();
+    if (button(mui_r(x + 204, y + 62, 40, 28), "-", 0, "Fewer zones.")) sg_num(-1); if (button(mui_r(x + 366, y + 62, 40, 28), "+", 0, "More zones.")) sg_num(1);
+    mui_text(x + 305, y + 68, 15, 0xFFFFFFFFu, MUI_CENTRE, SN[g_sgk]);
     TK(5); y = g_head(X, 182, W, "Zone");
     for (u32 i = 0; i < NZ; i++) {
         MuiRect r = mui_r(x + 34 + 30.8f * (float)i, y, 28, 27); int h = hot(r); char d[3] = {(char)('0' + i), 0, 0}; if (i > 9) { d[0] = '1'; d[1] = (char)('0' + i - 10); }
@@ -779,7 +786,7 @@ static void draw_page(u32 pl) {
     if (g_state == 2 && in->pressed[MUI_BTN_WEST]) undo();
     if (in->pressed[MUI_BTN_MINUS]) lock_view();
     if (in->pressed[MUI_BTN_PLUS]) g_flat ^= 1;
-    if (in->pressed[MUI_BTN_NORTH]) g_tool = g_tool == 2 ? 0 : g_tool + 1;
+    if (in->pressed[MUI_BTN_NORTH]) g_tool ^= 1;
     if (in->pressed[MUI_BTN_L1]) pick_zone(g_zone ? g_zone - 1 : NZ - 1); if (in->pressed[MUI_BTN_R1]) pick_zone((g_zone + 1) % NZ);
     if (g_held && !g_step) { g_held = 0; if (g_state == 2) g_msg = "Kept. Someone else here uses the same model, so it shows after the next loading screen."; }
     TK(8);

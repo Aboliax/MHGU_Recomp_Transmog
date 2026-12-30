@@ -71,7 +71,8 @@ In Gear Painting:
 | Left button | Undo |
 | Top button | Next tool |
 
-- **Island** paints a whole connected part, **Triangle** one triangle at a time, **Mesh** everything that shares one model part.
+- **Island** paints a whole connected part, **Triangle** one triangle at a time.
+- **Suggest zones** makes a first guess for the whole piece, by the colors of its textures and the shape of its parts. Set how many zones you want with **-** and **+**, then fix what it got wrong with Island and Triangle. Undo takes the whole guess back.
 - **Whiteout** gives a clean color, **Invert** does the same with light and dark swapped, and **Glow** adds light in the zone's color.
 - **Colors only** hides the textures so the zones stand out.
 
