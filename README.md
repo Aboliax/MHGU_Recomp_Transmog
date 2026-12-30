@@ -1,6 +1,6 @@
 # MHGU Recomp Transmog
 
-A Forge plugin for [MHGU Recomp](https://github.com/morerokk/MHGURecomp) (Monster Hunter Generations Ultimate on PC) that changes how your hunter looks, from the game's own menus. It ships no game files: everything it shows is read from your own running game.
+A Forge plugin for [MHGU Recomp](https://github.com/morerokk/MHGURecomp) (Monster Hunter Generations Ultimate on PC) that changes how your hunter looks, from the game's own menus. It ships no game files: your gear, its textures and the menu font are read from your own running game.
 
 - **Transmog**: wear any set's look over your real gear, piece by piece. Search by monster, item or gear name, mix male and female or Blademaster and Gunner pieces, and give your weapon another look. A set can be previewed once the Smithy lists it, and worn once you own the piece.
 - **Gear Painting**: pick parts of your armor and weapon with a pointer, put them into up to 10 zones, and give each zone its own color or pigment.
@@ -9,15 +9,23 @@ A Forge plugin for [MHGU Recomp](https://github.com/morerokk/MHGURecomp) (Monste
 
 Only looks change. Your gear's stats, skills and records stay as they are.
 
-You open it at any Item Box, under **Change Appearance**. It should work online too, though that has had limited testing: the looks are only for your own screen, and other players see your real gear.
+You open it at any Item Box, under **Change Appearance**, or if you're cool, at **Shellmage** in the Hunters' Pub. It should work online too, though that has had limited testing: the looks are only for your own screen, and other players see your real gear.
 
 ## Pictures
+
+**Shellmage**, the wizard in the Hunters' Pub, opens every page:
+
+![A hunter talking to Shellmage, a wizard with a big hat, a staff and a cigar](images/shellmage.jpg)
 
 **Transmog**, with male and female pieces mixed on one hunter. (The added sets in this list come from other mods. You see the sets your own game has.)
 
 ![Transmog page: a list of armor sets, the hunter wearing the look, and the pieces chosen](images/transmog.jpg)
 
-**Gear Painting** gives a zone its own color. The Whiteout shader makes it the color you picked, and Invert swaps light and dark first:
+**Gear Painting**, with a piece split into zones:
+
+![Gear Painting page: a body armor piece in red and green, with the tools, zones and color field](images/painting.jpg)
+
+Every zone has its own color. The Whiteout shader makes it the color you picked, and Invert swaps light and dark first:
 
 ![The same long sword with no color, red with Whiteout off, red with Whiteout, and red with Whiteout and Invert](images/whiteout.jpg)
 
@@ -51,7 +59,7 @@ Your *game folder* below is the one with `mhgurecomp.exe` in it. Close the game 
 ### 1. The mod
 
 1. Download this repo: **Code**, then **Download ZIP**, and unpack it.
-2. Copy the `mods` folder from `install` into your game folder. You should end up with `mods\zone-painter\romfs\nativeNX\plugins\zonepaint.nro`.
+2. Copy the `mods` folder from `install` into your game folder. You should end up with `mods\zone-painter\romfs\nativeNX\plugins\zonepaint.nro`, and Shellmage's files in `mods\zone-painter\romfs\nativeNX\npc\shellmage`.
 3. If you have a `mods\load_order.txt`, add a line `zone-painter` to it. Only listed mods load when that file exists. If you don't have one, there is nothing to do.
 
 ### 2. The Whiteout shader (optional, recommended)
@@ -85,7 +93,7 @@ Engine modules are native Windows code that runs with the game's rights, so only
 
 ## Use
 
-Go to an Item Box and pick **Change Appearance**. The list there opens **Transmog**, **Gear Painting**, **Pigments** and **Customization**. In town, L3 + R3 opens Gear Painting directly.
+Go to an Item Box and pick **Change Appearance**. The list there opens **Transmog**, **Gear Painting**, **Pigments** and **Customization**. In the Hunters' Pub, Shellmage opens the same four pages: he stands near the stairs, by the Item Box. In town, L3 + R3 opens Gear Painting directly.
 
 In Gear Painting:
 
@@ -108,6 +116,7 @@ In Gear Painting:
 
 - The Item Box list's own rows (clothing, hairstyle, features, eye color) moved to the Customization page. **Change Armor Pigment** is left out, because a zone's color replaces it.
 - Online play should work, with limited testing done so far. Other players see your real gear, not your transmog or paint.
+- Shellmage's model and animation were made for this mod. His sunglasses are the game's own Shadow Shades, loaded from your game while you are in the Pub. If you don't want him there, delete the `npc` folder of the mod; everything else keeps working.
 - If another hunter near you wears the same piece, newly painted zones show up after the next loading screen.
 - Everything is kept in files of its own beside your save: `zonepaint.bin`, `pigments.bin`, `looks.bin`, `custom.bin` and `bodyshape.ini`. Name, gender, face and the other choices the game itself offers are written to your normal save.
 - To uninstall, delete `mods\zone-painter` and the `whiteout` and `padtype` folders, and take their lines out of `load_order.txt` and `enabled.txt`.

@@ -2,3 +2,7 @@
 *.nro binary
 *.dll binary
 *.jpg binary
+*.mod binary
+*.mrl binary
+*.lmt binary
+*.tex binary

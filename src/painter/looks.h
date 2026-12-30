@@ -46,7 +46,9 @@ static u32 held(u32 part, u32 *o) {
 }
 static void unpig(const u32 *v, u32 n) { for (u32 i = 0; i < n; i++) for (u32 k = 1; k < 4; k++) F32(v[i], 4 * k) = 1.0f; }
 static void *g_o_pupd;
+static int sm_orphan(u32 w);
 void pupd_hook(u32 part) {   // uPlParts' own update, every frame: here the game puts a pulsing pigment (from the EX deviants) on anew, with a light of its own (+0xC0)
+    if (sm_orphan(part)) return;
     u32 v[64], n = ok(part) ? held(part, v) : 0; float was[64][3];
     for (u32 i = 0; i < n; i++) for (u32 k = 0; k < 3; k++) { was[i][k] = F32(v[i], 0xC0 + 4 * k); F32(v[i], 0xC0 + 4 * k) = -1.0f; }
     ((void (*)(u32))g_o_pupd)(part);

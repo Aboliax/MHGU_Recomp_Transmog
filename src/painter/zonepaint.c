@@ -32,7 +32,7 @@ extern void ImDrawList_PushTexture(void *dl, MuiTexRef t);
 extern void ImDrawList_PopTexture(void *dl);
 extern unsigned long long forge_graphics_registerTexture(u32 tex, u32 view);
 extern void forge_graphics_unregisterTexture(unsigned long long id);
-#define VERSION "0.23"
+#define VERSION "0.24"
 #define U32(p, o) (*(volatile u32 *)((p) + (o)))
 #define U8(p, o) (*(volatile u8 *)((p) + (o)))
 #define F32(p, o) (*(volatile float *)((p) + (o)))
@@ -689,7 +689,7 @@ static void draw_page(u32 pl) {
     // the piece
     static const u8 ORD[7] = {4, 0, 1, 2, 3, 7, 8};     u32 wc = wclass(pl); int second = wc == 1 || wc == 3 || wc == 7 || wc == 9 || wc == 10 || wc == 11 || wc == 13 || wc == 14; float ntab = second ? 7 : 6;
     if (g_slot == 8 && !second) go_slot(7);
-    g_window(left, "Zone Painter");
+    g_window(left, "Gear Painting");
     for (u32 i = 0; i < (u32)ntab; i++) {   // the pieces by their icons
         MuiRect r = mui_r(28 + 782 / ntab * (float)i, 74, 782 / ntab - 4, 42); u32 on = g_slot == ORD[i]; if (button(r, "", (int)on, "")) go_slot(ORD[i]); float cx = r.x + r.w * 0.5f;
         if (i < 5) part_icon(cx - 18, r.y + 3, 36, i, wc, 0xFFFFFFFFu); else if (i == 5) tab_icon(cx, r.y + 3, 36, 0); else tab_icon(cx, r.y + 3, 36, 1);
@@ -803,6 +803,7 @@ static int pig_op(int op) { if (op == 1) g_ask = 2; return g_open || g_ask; }
 static int look_op(int op) { if (op == 1) g_ask = 4; return g_open || g_ask; }
 static int cust_op(int op) { if (op == 1) g_ask = 3; return g_open || g_ask; }
 #include "boxmenu.h"
+#include "shellmage.h"
 // The game's own screen parts (prompts, map, gauges) stay out of sight while a page is up: each layout is drawn by 0x919CFC(layout, context).
 static void *g_olay;
 void lay_hook(u32 l, u32 c) { if (!g_open) ((void (*)(u32, u32))g_olay)(l, c); else back_draw(l, c); }
@@ -815,12 +816,14 @@ EXPORT void forge_onImGuiFreeRender(void) {
 #ifdef ZP_TEST
     { static u32 k; static const u8 Q_[4] = {4, 1, 3, 2}; if (!g_open && tog && pl && ZP_OPEN != 0) g_ask = Q_[k++ & 3]; }
 #endif
-    if (!g_open) { if ((tog || g_ask) && pl) { if (g_ask == 2) pig_open(0); else if (g_ask == 4) tm_open(pl); else if (g_ask == 3) cust_open(pl); else { g_open = 1; g_state = 0; } g_msg = ""; g_view = 0; mui_set_theme(&GAME_THEME); font_open(); mui_open(); } g_ask = 0; return; }
+    if (!g_open && !g_ask && g_smback) { g_smback = 0; if (pl) { g_ask = 5; g_smpage = 1; } }   // (back to his list)
+    if (!g_open) { if ((tog || g_ask) && pl) { if (g_ask == 2) pig_open(0); else if (g_ask == 4) tm_open(pl); else if (g_ask == 3) cust_open(pl); else if (g_ask == 5) g_open = 5; else { g_open = 1; g_state = 0; } g_msg = ""; g_view = 0; mui_set_theme(&GAME_THEME); font_open(); mui_open(); } g_ask = 0; return; }
     if (!pl) { if (g_open > 2) cust_end(0); tm_close(); g_open = 0; tex_drop(); font_close(); mui_close(); return; }
     if (tog) { if (g_open > 2) cust_end(pl); tm_close(); page_close(); return; }
     if (g_open == 2) { pig_page(); return; }
     if (g_open == 3) { cust_page(pl); return; }
     if (g_open == 4) { tm_page(pl); return; }
+    if (g_open == 5) { sm_page(); return; }
 #ifdef TIMING
     tk(0); draw_page(pl); tk(9); if (++g_tn == 300) { for (int i = 1; i < 11; i++) forge_log(1, "[zonepaint] step %d: %u us", i, (u32)g_ts[i] / 300 * 10 / 192); g_tn = 0; for (int i = 0; i < 12; i++) g_ts[i] = 0; }
 #else
@@ -830,7 +833,7 @@ EXPORT void forge_onImGuiFreeRender(void) {
 EXPORT void forge_onUpdate(float dt) {
     g_dt = dt > 0 && dt < 0.2f ? dt : 0.016f; g_t += g_dt; if (g_t > 1000) g_t = 0; g_ms += (u32)(g_dt * 1000 + 0.5f);
     if (!g_loaded) { load(); return; }
-    reload_step();
+    reload_step(); sm_step();
     u32 pl = hunter(), pv = menu_hunter(); body_all(pl, pv); looks_step(pl); vw_step(pl); live_step(pl); if (g_open == 4 && pl) tm_step(pl); if (pl && pl == g_cpl) { cust_step(pl); } for (u32 i = 0; i < 9; i++) if (paints(i)) { if (pl) colour(pl, i, 0); if (pv) colour(pv, i, 9); } if ((g_unpig & 1) && pl && parts_free(pl)) { g_unpig &= ~1u; GF(0x289AE0u, pl); } if ((g_unpig & 2) && pv && ok(U32(pv, 0x13C4)) && parts_free(pv)) { g_unpig &= ~2u; GF(0x289AE0u, pv); }   // (the game's own paint does not run every frame everywhere)
     if (g_save && !--g_save && !save()) g_save = 120;
     if (g_livesave && !--g_livesave && !save_live()) g_livesave = 120;
@@ -862,7 +865,7 @@ EXPORT void forge_onInit(void) {
     static const u32 at[18] = {OFF_MOD, OFF_MRL, OFF_REQ, OFF_PAINT, OFF_LITE, 0x919CFCu, 0x26F228u, 0x53AE0Cu, 0xB0B2A8u, 0x13F060u, 0x268808u, 0x288D10u, 0x3E1208u, 0x5C1FA4u, 0x717DCCu, 0x714E34u, 0x713DB8u, 0x3066FCu}; void *const fn[18] = {(void *)mod_hook, (void *)mrl_hook, (void *)req_hook, (void *)paint_hook, (void *)lite_hook, (void *)lay_hook, (void *)dcol_hook, (void *)put_hook, (void *)creator_hook, (void *)piece_hook, (void *)sexq_hook, (void *)part_hook, (void *)prev_hook, (void *)bxlm_hook, (void *)bxlist_hook, (void *)bxhelp_hook, (void *)bxupd_hook, (void *)pupd_hook};
     void **const org[18] = {&g_o[0], &g_o[1], &g_oreq, &g_op[0], &g_op[1], &g_olay, &g_o_dcol, &g_o_put, &g_o_cr, &g_o_piece, &g_o_sexq, &g_o_part, &g_o_prev, &g_o_bxlm, &g_o_bxlist, &g_o_bxhelp, &g_o_bxupd, &g_o_pupd}; u32 good = 0;
     for (u32 i = 0; i < 18; i++) good += forge_hook_create((void *)(T + at[i]), fn[i], org[i]).target != 0;
-    mui_block_install();
+    mui_block_install(); if (!hubnpc_action) sm_install();   // (hubnpc.nro brings him itself)
     if (hubnpc_action) { hubnpc_action("Zone Painter", page_op); hubnpc_action("Pigments", pig_op); hubnpc_action("Customization", cust_op); hubnpc_action("Transmog", look_op); }
     forge_log(good == 18 ? 1 : 2, "[zonepaint] " VERSION ": %u of 18 hooks", good);
 }
