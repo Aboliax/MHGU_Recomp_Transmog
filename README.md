@@ -29,7 +29,11 @@ Every zone has its own color. The Whiteout shader makes it the color you picked,
 
 ![The same long sword with no color, red with Whiteout off, red with Whiteout, and red with Whiteout and Invert](images/whiteout.jpg)
 
-**Glow** on the same blade:
+**Match color** changes only the pixels near a color you pick. On this Dreadking set the red became green, and the metal, leather and horns kept their own colors:
+
+![A hunter in Dreadking armor with a long sword, its red parts recolored bright green](images/recolored.jpg)
+
+**Glow** on the long sword from before:
 
 ![A long sword with a glowing red blade](images/glow.jpg)
 
@@ -58,15 +62,15 @@ Your *game folder* below is the one with `mhgurecomp.exe` in it. Close the game 
 
 ### 1. The mod
 
-1. Download this repo: **Code**, then **Download ZIP**, and unpack it.
-2. Copy the `mods` folder from `install` into your game folder. You should end up with `mods\zone-painter\romfs\nativeNX\plugins\zonepaint.nro`, and Shellmage's files in `mods\zone-painter\romfs\nativeNX\npc\shellmage`.
+1. Download the newest `MHGU-Transmog` zip from [Releases](https://github.com/Aboliax/MHGU_Recomp_Transmog/releases/latest) and unpack it into your game folder. It holds a `mods` and an `engine_modules` folder.
+2. Check the result. You should end up with `mods\zone-painter\romfs\nativeNX\plugins\zonepaint.nro`, and Shellmage's files in `mods\zone-painter\romfs\nativeNX\npc\shellmage`.
 3. If you have a `mods\load_order.txt`, add a line `zone-painter` to it. Only listed mods load when that file exists. If you don't have one, there is nothing to do.
 
 ### 2. The Whiteout shader (optional, recommended)
 
 Without the shader, a color is multiplied into the armor's own picture, so red on blue armor turns almost black. The shader turns the painted zone gray first, so the color you pick is the color you get. It also does **Invert** and **Glow**.
 
-1. Copy the `engine_modules` folder from `install` into your game folder. You should end up with `engine_modules\whiteout\whiteout.dll`.
+1. The zip already put its files in place. You should have `engine_modules\whiteout\whiteout.dll`.
 2. Open `engine_modules\enabled.txt` in Notepad. If it doesn't exist, make a new text file with that name in `engine_modules`.
 3. Add these lines, one name per line, and save:
 
@@ -81,7 +85,7 @@ To check it, open Gear Painting: **Whiteout** should read On or Off. If it is gr
 
 | In `log.txt` | What it means |
 |---|---|
-| `[whiteout] 0.6 started` | It is running. |
+| `[whiteout] 0.7 started` | It is running. |
 | no `[whiteout]` line at all | The name is missing from `enabled.txt`, or the DLL is in the wrong folder. Check that Notepad didn't save the list as `enabled.txt.txt`. |
 | `[whiteout] port ... has no shader functions I know, not started` | This version of the recomp isn't supported by the shader. |
 
