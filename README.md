@@ -97,4 +97,8 @@ In Gear Painting:
 - [Forge](https://github.com/Fexty12573/forge) by Fexty, the plugin API this mod uses.
 - Layered Gear by popzol gave the idea of layered looks for MHGU. No code of it is used here.
 
+## License
+
+MIT, see [LICENSE](LICENSE). Use it, change it and share it as you like.
+
 This is a fan project. It is not connected with or endorsed by Capcom.
