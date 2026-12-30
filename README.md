@@ -1,0 +1,100 @@
+# MHGU Recomp Transmog
+
+A Forge plugin for [MHGU Recomp](https://github.com/morerokk/MHGURecomp) (Monster Hunter Generations Ultimate on PC) that changes how your hunter looks, from the game's own menus. It ships no game files: everything it shows is read from your own running game.
+
+- **Transmog**: wear any set's look over your real gear, piece by piece. Search by monster, item or gear name, mix male and female or Blademaster and Gunner pieces, and give your weapon another look. A set can be previewed once the Smithy lists it, and worn once you own the piece.
+- **Gear Painting**: pick parts of your armor and weapon with a pointer, put them into up to 10 zones, and give each zone its own color or pigment.
+- **Pigments**: make up to 100 color cycles of your own, with up to 8 colors each, and set the strength, hold time and fade of every step.
+- **Customization**: name, gender, face, skin, eyes, features, voice, hairstyle, clothing, and sliders for the body's shape.
+
+Only looks change. Your gear's stats, skills and records stay as they are.
+
+## What you need
+
+- **MHGU Recomp on Windows.** Tested with version 0.22.2. Newer versions have not been tested yet.
+- The game at version 1.4.0. The mod's own menus are in English. Set and gear names come from your game, and only the English game has been tested.
+
+The plugin is made for the recomp and has not been tested on a Switch or an emulator.
+
+## Install
+
+Your *game folder* below is the one with `mhgurecomp.exe` in it. Close the game first.
+
+### 1. The mod
+
+1. Download this repo: **Code**, then **Download ZIP**, and unpack it.
+2. Copy the `mods` folder from `install` into your game folder. You should end up with `mods\zone-painter\romfs\nativeNX\plugins\zonepaint.nro`.
+3. If you have a `mods\load_order.txt`, add a line `zone-painter` to it. Only listed mods load when that file exists. If you don't have one, there is nothing to do.
+
+### 2. The Whiteout shader (optional, recommended)
+
+Without the shader, a color is multiplied into the armor's own picture, so red on blue armor turns almost black. The shader turns the painted zone gray first, so the color you pick is the color you get. It also does **Invert** and **Glow**.
+
+1. Copy the `engine_modules` folder from `install` into your game folder. You should end up with `engine_modules\whiteout\whiteout.dll`.
+2. Open `engine_modules\enabled.txt` in Notepad. If it doesn't exist, make a new text file with that name in `engine_modules`.
+3. Add these lines, one name per line, and save:
+
+   ```
+   whiteout
+   padtype
+   ```
+
+4. Start the game.
+
+To check it, open Gear Painting: **Whiteout** should read On or Off. If it is gray and reads **No shader**, the shader isn't loaded. Open `log.txt` in the game folder and look for `[whiteout]`:
+
+| In `log.txt` | What it means |
+|---|---|
+| `[whiteout] 0.6 started` | It is running. |
+| no `[whiteout]` line at all | The name is missing from `enabled.txt`, or the DLL is in the wrong folder. Check that Notepad didn't save the list as `enabled.txt.txt`. |
+| `[whiteout] port ... has no shader functions I know, not started` | This version of the recomp isn't supported by the shader. |
+
+**The mod works without the shader.** Whiteout, Invert and Glow are then switched off in the menus, and colors tint the armor instead. Zones keep their settings, so they look right again once the shader is there.
+
+`padtype` is a second, separate module. It shows the buttons of the controller you are using (PlayStation, Xbox or Switch) and makes the painter run faster on detailed armor. Leave its line out if you don't want it.
+
+Engine modules are native Windows code that runs with the game's rights, so only install ones you trust. The source of both is in this repo.
+
+## Use
+
+Go to an Item Box and pick **Change Appearance**. The list there opens **Transmog**, **Gear Painting**, **Pigments** and **Customization**. In town, L3 + R3 opens Gear Painting directly.
+
+In Gear Painting:
+
+| Control | Does |
+|---|---|
+| Left stick / mouse | Moves the pointer |
+| Bottom button / click | Paints a part. On a part that is already in the zone, takes it off again |
+| Right stick / right drag | Turns the piece |
+| L2, R2 / wheel | Zoom |
+| L1, R1 | Zone before, next zone |
+| Left button | Undo |
+| Top button | Next tool |
+
+- **Island** paints a whole connected part, **Triangle** one triangle at a time, **Mesh** everything that shares one model part.
+- **Whiteout** gives a clean color, **Invert** does the same with light and dark swapped, and **Glow** adds light in the zone's color.
+- **Colors only** hides the textures so the zones stand out.
+
+## Good to know
+
+- The Item Box list's own rows (clothing, hairstyle, features, eye color) moved to the Customization page. **Change Armor Pigment** is left out, because a zone's color replaces it.
+- Other players see your real gear, not your transmog or paint.
+- If another hunter near you wears the same piece, newly painted zones show up after the next loading screen.
+- Everything is kept in files of its own beside your save: `zonepaint.bin`, `pigments.bin`, `looks.bin`, `custom.bin` and `bodyshape.ini`. Name, gender, face and the other choices the game itself offers are written to your normal save.
+- To uninstall, delete `mods\zone-painter` and the `whiteout` and `padtype` folders, and take their lines out of `load_order.txt` and `enabled.txt`.
+
+## Build it yourself
+
+| Folder | Makes | Needs |
+|---|---|---|
+| `src/painter` | `zonepaint.nro` | Linux or WSL, Python 3, Zig 0.16 (`ZIG=/path/to/zig sh build.sh`) |
+| `src/whiteout` | `whiteout.dll` | clang for Windows (MSYS2 ucrt64), `sh build.sh` |
+| `src/padtype` | `padtype.dll` | the same |
+
+## Credits
+
+- [MHGU Recomp](https://github.com/morerokk/MHGURecomp) by Rokk. `engine_module_api.h` is taken from it (MIT License, see `src/whiteout/LICENSE-MHGURecomp.txt`).
+- [Forge](https://github.com/Fexty12573/forge) by Fexty, the plugin API this mod uses.
+- Layered Gear by popzol gave the idea of layered looks for MHGU. No code of it is used here.
+
+This is a fan project. It is not connected with or endorsed by Capcom.
