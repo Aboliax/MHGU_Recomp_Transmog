@@ -19,12 +19,13 @@ static int sg_file(void) {   // g_nm -> its file's pictures, by material. 0 = no
     return 1;
 }
 static void sg_show(int again) {   // the zones onto the piece. Again: another number right after, still the same step for Undo
-    if (again) { u32 k = (g_una + UNDO - 1) % UNDO; for (u32 i = 0; i < NZ; i++) { g_col[i] = g_unc[k][i]; g_pz[i] = g_unp[k][i]; } } else act_begin();
+    if (again) { u32 k = (g_una + UNDO - 1) % UNDO; for (u32 i = 0; i < NZ; i++) { g_col[i] = g_unc[k][i]; g_pz[i] = g_unp[k][i]; g_mk[i] = g_unk[k][i]; } } else act_begin();
     u32 n = sg_cut(g_sgk); g_sgl = g_gen; for (u32 z = 1; z <= n; z++) if (!g_col[z]) g_col[z] = cval(z) | C_SET | C_KEEP;
     static char m[96]; char *q = m; if (n > 9) *q++ = '1'; *q++ = (char)('0' + n % 10); cat_(q, n < 2 ? n ? " zone: this piece has only one part." : " zones: there is only bare skin here." : " zones suggested. Fix them with Island and Triangle, or press Undo."); g_msg = m; g_zone = g_zone > n ? 1 : g_zone; pick_zone(g_zone); changed(); g_colw = 1;
 }
+static int mx_busy(void);
 static void sg_go(void) {
-    if (g_state != 2 || g_sg.st) return; if (g_sgl == g_gen && Sgg) { sg_show(1); return; }
+    if (g_state != 2 || g_sg.st) return; if (mx_busy()) { g_msg = "Still reading the pictures. Try again in a moment."; return; } if (g_sgl == g_gen && Sgg) { sg_show(1); return; }
     for (u32 i = 0; i < sizeof g_sg; i++) ((u8 *)&g_sg)[i] = 0; int f = sg_file(); sg_begin(g_sg.skin); g_sg.gen = g_gen; g_sg.st = 1; g_sg.n = ~0u; if (!f) forge_log(2, "[zonepaint] suggest: no pictures for %s (%s)", g_nm, g_sg.path); g_msg = "Looking at the piece...";
 }
 static void sg_num(int d) { u32 k = (u32)((int)g_sgk + d); if (k < 2 || k > NZ - 1) return; g_sgk = k; if (g_state == 2 && g_sgl == g_gen && !g_sg.st) sg_show(1); }

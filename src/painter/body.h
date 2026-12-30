@@ -8,15 +8,16 @@
 #define BIGBUF 65536u
 #define KEEP 16u     // the host moves buffers of 64 KB and up out of the game's memory, unless they are asked for with a few bytes more
 static const int PRE_GU[BS_N] = {0, 100, 100, 100, 100, 100}, PRE_ON[BS_N] = {100, 100, 100, 100, 100, 100}, B_LO[BS_N] = {0, 70, 70, 70, 70, 70}, B_HI[BS_N] = {100, 130, 130, 130, 130, 130};
-static int g_bv[2][BS_N] = {{0, 100, 100, 100, 100, 100}, {0, 100, 100, 100, 100, 100}};   // [0] men, [1] women
+#define NBODY 10u
+static int g_bv[NBODY][BS_N] = {[0 ... NBODY - 1] = {0, 100, 100, 100, 100, 100}};   // [0] men, [1] women; from 2 on the same for the other players, by their number in the session (netstyle.h)
 static u8 g_bon = 1; static u32 g_bsave;
-static struct { Shape s; u32 plain, gen; } g_b[2] = {{.plain = 1, .gen = 1}, {.plain = 1, .gen = 1}};
+static struct { Shape s; u32 plain, gen; } g_b[NBODY] = {[0 ... NBODY - 1] = {.plain = 1, .gen = 1}};
 static void reshape(u32 x) {
-    g_b[x].plain = 1; if (g_bon) for (int i = 0; i < BS_N; i++) if (g_bv[x][i] != PRE_GU[i]) g_b[x].plain = 0;
-    if (x) bs_shape(&g_b[x].s, g_bv[x]); else bs_shape_m(&g_b[x].s, g_bv[x]);
+    g_b[x].plain = 1; if (g_bon || x > 1) for (int i = 0; i < BS_N; i++) if (g_bv[x][i] != PRE_GU[i]) g_b[x].plain = 0;
+    if (x & 1) bs_shape(&g_b[x].s, g_bv[x]); else bs_shape_m(&g_b[x].s, g_bv[x]);
     g_b[x].gen++;
 }
-static u32 g_blog;
+static u32 g_blog; static u32 rem_pl(u32 i);   // netlook.h
 static int bok(u32 a, u32 n) { return a >= 0x08000000u && a < 0xA8000000u && n <= 0xA8000000u - a; }
 static int bokv(u32 a, u32 n) { return a >= 0x08000000u && a < 0xFFFF0000u && n <= 0xFFFF0000u - a; }   // (the GPU's heap is mapped high)
 static const char *bpath(u32 r) {   // player\mod\<f|m>\pl..: +11 the sex, +15 the number
@@ -43,23 +44,23 @@ static int bmodel(u32 r, Mdl *m) {
 #define RES_REF 0x48u        // cResource: how many hold it
 #define PART_RMODEL 0xF0u
 #define PART_BSPH 0x498u     // the part keeps a pointer to its model's +0x110
-#define NCOPY 24u
+#define NCOPY 56u
 static u8 g_cm[NCOPY][MODEL_SZ] __attribute__((aligned(16)));
-static struct { u32 org, gen, idle; } g_cp_[NCOPY];
+static struct { u32 org, gen, idle, x; } g_cp_[NCOPY];   // x: whose figure (g_b)
 static void *g_o_cr; static u32 g_block, g_bfail;
 static int copy_of(u32 m) { u32 d = m - (u32)g_cm; return d < sizeof g_cm ? (int)(d / MODEL_SZ) : -1; }
 static int bshape_of(u32 org) {   // whose sliders a piece follows: 1 women, 0 men; -1 it stays as it is
     const char *p = bpath(org); if (!p) return -1; const char *f = p + 15; u32 no = 0; while (*f >= '0' && *f <= '9') no = no * 10 + (u32)(*f++ - '0');
     return (no >= 771 && no <= 774) || *f != '\\' ? -1 : p[11] == 'f';   // (Online's own armor has that figure already)
 }
-static int copy_make(u32 org) {
+static int copy_make(u32 org, u32 x) {
     Mdl m; u32 k = 0; if (g_bfail) return -1; while (k < NCOPY && g_cp_[k].org) k++;
     if (k == NCOPY || !bmodel(org, &m)) { if (g_blog++ < 30) forge_log(2, "[zonepaint] figure: %s can't be copied, left alone", bpath(org)); g_bfail = 300; return -1; }
     u32 size = m.vbsize + (m.vbsize >= BIGBUF ? KEEP : 0), vbo = GF(0xB0B26Cu, 0x78, 0x10); if (!bok(vbo, 0x20)) { g_bfail = 600; return -1; }
     ((u32 (*)(u32, u32, u32, u32))g_o_cr)(vbo, size, 0, 0); u32 d = U32(vbo, 0x18);   // (without contents: a full heap gives 0 here and no crash)
     if (!bokv(d, m.vbsize)) { ((void (*)(u32))U32(U32(vbo, 0), 0x18))(vbo); if (g_blog++ < 30) forge_log(2, "[zonepaint] figure: no room for a copy of %s", bpath(org)); g_bfail = 600; return -1; }
     cpw((void *)d, m.vb, m.vbsize & ~3u); cpw(g_cm[k], (void *)org, MODEL_SZ);
-    u32 c = (u32)g_cm[k]; U32(c, 0xA4) = vbo; U32(c, RES_REF) = 1; GF(0x887648u, org); g_cp_[k].org = org; g_cp_[k].gen = g_cp_[k].idle = 0; return (int)k;
+    u32 c = (u32)g_cm[k]; U32(c, 0xA4) = vbo; U32(c, RES_REF) = 1; GF(0x887648u, org); g_cp_[k].org = org; g_cp_[k].x = x; g_cp_[k].gen = g_cp_[k].idle = 0; return (int)k;
 }
 static void copy_fit(int k, int x) {
     if (g_cp_[k].gen == g_b[x].gen) return; Mdl m, o; if (!bmodel((u32)g_cm[k], &m) || !bmodel(g_cp_[k].org, &o)) return;
@@ -68,21 +69,21 @@ static void copy_fit(int k, int x) {
 static void part_model(u32 part, u32 to) {   // everything the part keeps from its model is the same in both
     u32 was = U32(part, PART_RMODEL); GF(0x887648u, to); if (U32(part, PART_BSPH) == was + 0x110) U32(part, PART_BSPH) = to + 0x110; U32(part, PART_RMODEL) = to; GF(0x887660u, was);
 }
-static void body_part(u32 part) {
+static void body_part(u32 part, int base) {
     if (!bok(part, 0x1388)) return; u32 m = U32(part, PART_RMODEL); int k = copy_of(m); if (k < 0 && (!bok(m, MODEL_SZ) || U32(m, 0) != T + VT_RMODEL)) return;
-    u32 org = k < 0 ? m : g_cp_[k].org; int x = bshape_of(org); if (x < 0 || (k < 0 && g_b[x].plain)) return;
+    u32 org = k < 0 ? m : g_cp_[k].org; int x = bshape_of(org); if (x >= 0) x += base; if (k >= 0 && x >= 0 && g_cp_[k].x != (u32)x) k = -1; if (x < 0 || (k < 0 && g_b[x].plain)) return;
     if (g_b[x].plain) { part_model(part, org); return; }
-    if (k < 0) { for (u32 i = 0; i < NCOPY; i++) if (g_cp_[i].org == org) k = (int)i; if (k < 0 && (k = copy_make(org)) < 0) return; copy_fit(k, x); part_model(part, (u32)g_cm[k]); return; }
+    if (k < 0) { for (u32 i = 0; i < NCOPY; i++) if (g_cp_[i].org == org && g_cp_[i].x == (u32)x) k = (int)i; if (k < 0 && (k = copy_make(org, (u32)x)) < 0) return; copy_fit(k, x); part_model(part, (u32)g_cm[k]); return; }
     copy_fit(k, x);
 }
-static void body_own(u32 pl) {   // the hunter here, or the menu's figure of him
+static void body_own(u32 pl, int base) {   // the hunter here, or the menu's figure of him (base 0); another player's
     if (!ok(pl) || __atomic_exchange_n(&g_block, 1u, __ATOMIC_ACQUIRE)) return;
-    for (u32 s = 0; s < 5; s++) body_part(U32(pl, PARTS + 4 * s));
+    for (u32 s = 0; s < 5; s++) body_part(U32(pl, PARTS + 4 * s), base);
     __atomic_store_n(&g_block, 0u, __ATOMIC_RELEASE);
 }
 static void body_all(u32 pl, u32 pv) {   // every frame
-    if (g_bfail) g_bfail--; body_own(pl);
-    if (pv) { u32 a = pl ? U32(pl, 0x13C4) : 0, b = U32(pv, 0x13C4), same = 1; if (ok(a) && ok(b)) for (u32 i = 0; i < 24 && U8(a, 0x514 + i); i++) if (U8(a, 0x514 + i) != U8(b, 0x514 + i)) same = 0; if (same) body_own(pv); }
+    if (g_bfail) g_bfail--; body_own(pl, 0); for (u32 i = 0; pl && i < 4; i++) { u32 o = rem_pl(i); if (o) body_own(o, 2 + 2 * (int)i); }
+    if (pv) { u32 a = pl ? U32(pl, 0x13C4) : 0, b = U32(pv, 0x13C4), same = 1; if (ok(a) && ok(b)) for (u32 i = 0; i < 24 && U8(a, 0x514 + i); i++) if (U8(a, 0x514 + i) != U8(b, 0x514 + i)) same = 0; if (same) body_own(pv, 0); }
     if (__atomic_exchange_n(&g_block, 1u, __ATOMIC_ACQUIRE)) return;
     for (u32 k = 0; k < NCOPY; k++) {   // nobody wears it any more: the original has to go too before a piece can be read again
         if (!g_cp_[k].org) continue; u32 c = (u32)g_cm[k]; if (U32(c, RES_REF) > 1) { g_cp_[k].idle = 0; continue; } if (++g_cp_[k].idle < 3) continue;

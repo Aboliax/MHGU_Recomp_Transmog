@@ -227,6 +227,11 @@ static void tm_page(u32 pl) {
     if (button(mui_r(982, 532, 266, 30), "Empty the target", 0, "Every part goes back to what you wear.") && ready) { for (u32 p = 0; p < 5; p++) c->a[1][p].on = 0; c->w[1][cl].on = 0; looks_show(); }
     if (button(mui_r(982, 566, 266, 30), "Take every look off", 0, "Your hunter shows the real gear again. The target stays.") && ready) { for (u32 p = 0; p < 5; p++) c->a[0][p].on = 0; c->w[0][cl].on = 0; g_lsave = 60; g_tref++; g_view = 1; looks_changed(); g_msg = "Your real gear shows again."; }
     if (button_k(mui_r(982, 632, 266, 32), "Close", MUI_BTN_CANCEL, "The target is kept. You leave with the looks you wear.") || in->pressed[MUI_BTN_CANCEL]) { cust_end(pl); tm_close(); if (g_lsave > 1) g_lsave = 1; page_close(); return; }
+#ifdef ZP_TEST   // left on the d-pad: the item pictures of the next look of the list; right: with the cut-out rule of 0.26 or ours
+    { static u32 k, id, wl, wr; if (in->dx > 0 && !wr) { g_told ^= 1; for (u32 i = 0; i < 2; i++) iv_drop(&g_iv[i]); }
+      if (in->dx < 0 && !wl) { const u32 i = k++ % (sizeof TL / sizeof *TL); id = 0; for (u32 q = 1; q < 4096 && !id; q++) { u32 o = gear(TL[i].p + 1u, q); if (o && vc_(o, 0x30) == TL[i].m) id = q; } forge_log(1, "[zonepaint] TEST item %u gear %u", TL[i].m, id); }
+      if (in->dy > 0) g_topen = 0; wl = in->dx < 0; wr = in->dx > 0; if (id) for (u32 i = 0; i < 2; i++) iv_want(i, 1, id, i, "TEST"); }
+#endif
     iv_step(pl, cl); if (g_iv[0].want >> 20 == (1u << 11 | 5)) iv_draw(0, mui_r(20, 478, 442, 198), 0); else { iv_draw(0, mui_r(20, 478, 216, 198), "Male"); iv_draw(1, mui_r(246, 478, 216, 198), "Female"); }
     static const Hint HK[5] = {{MUI_GLYPH_RSTICK, -1, "Turn, up and down"}, {MUI_BTN_L2, MUI_BTN_R2, "Zoom"}, {MUI_BTN_R3, -1, "Reset view"}, {MUI_BTN_CONFIRM, -1, "On / off"}, {MUI_BTN_WEST, -1, "Search"}}; strip(HK, 5, 0);
     pointer_draw(0xFFFFFFFFu);

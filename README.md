@@ -9,7 +9,7 @@ A Forge plugin for [MHGU Recomp](https://github.com/morerokk/MHGURecomp) (Monste
 
 Only looks change. Your gear's stats, skills and records stay as they are.
 
-You open it at any Item Box, under **Change Appearance**, or if you're cool, at **Shellmage** in the Hunters' Pub. It works online too, with limited testing done so far: other players who have this mod see your transmog, and everyone else sees your real gear.
+You open it at any Item Box, under **Change Appearance**, or if you're cool, at **Shellmage** in the Hunters' Pub. It works online too, with limited testing done so far: other players who have this mod see your whole look, and everyone else sees your real gear.
 
 ## Pictures
 
@@ -110,16 +110,18 @@ In Gear Painting:
 - **Island** paints a whole connected part, **Triangle** one triangle at a time.
 - **Suggest zones** makes a first guess for the whole piece, by the colors of its textures and the shape of its parts. Set how many zones you want with **-** and **+**, then fix what it got wrong with Island and Triangle. Undo takes the whole guess back.
 - **Whiteout** gives a clean color, **Invert** does the same with light and dark swapped, and **Glow** adds light in the zone's color.
+- **Match color** recolors only the pixels near a color you pick inside a zone, for example just the trim, and leaves the rest alone or gives it a second color. It needs the shader module.
 - **Colors only** hides the textures so the zones stand out.
 
 ## Good to know
 
 - The Item Box list's own rows (clothing, hairstyle, features, eye color) moved to the Customization page. **Change Armor Pigment** is left out, because a zone's color replaces it.
-- Online play has had limited testing so far. Players who have this mod (0.26 or newer) see each other's transmog, armor and weapon. Players without it see your real gear, and nothing changes for them. Paint, pigments, glow and body shape stay on your own screen. A new hairstyle shows for others after their next loading screen.
+- Online play has had limited testing so far, with two players. Players who both have version 0.28 or newer see each other's transmog, painted zones, pigments, glow, matched colors, body shape, and the pigments on skin, hair and clothing. Two hunters can wear the same piece with different paint. It arrives a few seconds after you meet, and hunters may vanish for a moment while painted pieces load.
+- Whatever the other player's game doesn't have, it leaves out and shows as the game would: real gear for a model it doesn't know, plain colors without the shader module, and the original hunter for players without the mod. With version 0.26 on one side, only the transmog is shared.
 - If your look uses a piece from another mod, players who don't have that mod see your real piece instead.
 - Shellmage's model and animation were made for this mod. His sunglasses are the game's own Shadow Shades, loaded from your game while you are in the Pub. If you don't want him there, delete the `npc` folder of the mod; everything else keeps working.
-- If another hunter near you wears the same piece, newly painted zones show up after the next loading screen.
 - Everything is kept in files of its own beside your save: `zonepaint.bin`, `pigments.bin`, `looks.bin`, `custom.bin` and `bodyshape.ini`. Name, gender, face and the other choices the game itself offers are written to your normal save.
+- Version 0.28 saves `zonepaint.bin` in a newer format that older versions can't read. Keep a copy if you may want to go back.
 - To uninstall, delete `mods\zone-painter` and the `whiteout` and `padtype` folders, and take their lines out of `load_order.txt` and `enabled.txt`.
 
 ## Build it yourself

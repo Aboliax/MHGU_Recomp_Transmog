@@ -32,7 +32,7 @@ extern void ImDrawList_PushTexture(void *dl, MuiTexRef t);
 extern void ImDrawList_PopTexture(void *dl);
 extern unsigned long long forge_graphics_registerTexture(u32 tex, u32 view);
 extern void forge_graphics_unregisterTexture(unsigned long long id);
-#define VERSION "0.26"
+#define VERSION "0.28"
 #define U32(p, o) (*(volatile u32 *)((p) + (o)))
 #define U8(p, o) (*(volatile u8 *)((p) + (o)))
 #define F32(p, o) (*(volatile float *)((p) + (o)))
@@ -58,9 +58,10 @@ static int streq(const char *a, const char *b) { while (*a && *a == *b) { a++; b
 static volatile u32 g_lk;
 static int lock(void) { for (u32 i = 0; i < 4000000; i++) if (!__atomic_exchange_n(&g_lk, 1u, __ATOMIC_ACQUIRE)) return 1; return 0; }
 static void unlock(void) { __atomic_store_n(&g_lk, 0u, __ATOMIC_RELEASE); }
-// zone lists: char name[32] (e.g. m_wst666), u32 size, u32 colour[NZ] (zone 0 = the rest; bit 24 on, bit 25 whiteout, bit 26 chosen), u8 pigment[NZ] padded to 12, the list (split.h; size 0: colours only)
-#define EH (36u + 4 * NZ + 12u)   // name, size, colors, a pigment byte a zone (pigment.h)
-#define EP (36u + 4 * NZ)
+// zone lists: char name[32] (e.g. m_wst666), u32 size, u32 colour[NZ] (zone 0 = the rest; bit 24 on, bit 25 whiteout, bit 26 chosen), u8 pigment[NZ] padded to 12, MKey[NZ] (match.h), the list (split.h; size 0: colours only)
+#define EP (36u + 4 * NZ)   // name, size, colors, then a pigment byte a zone (pigment.h)
+#define EK (EP + 12u)       // what a zone matches: 12 bytes a zone
+#define EH (EK + 12 * NZ)
 #define C_SET 0x1000000u
 #define C_WHITE 0x2000000u
 extern volatile u32 mhgu_whiteout;   // (below) without the shader module whiteout, invert and glow count as off everywhere; the zones keep their switches
@@ -85,7 +86,8 @@ static u32 st_find(const char *nm) {
 static u8 g_cd[NC][CMAX] __attribute__((aligned(8)));
 static struct { char nm[32]; u32 n, age; u8 *d; } g_c[NC + NCB]; static u32 g_age;
 // how each model was last split: which zone each added material is
-static struct { char nm[32]; u32 nadd; u8 z[64]; } g_ap[64];
+#define NAP 128u
+static struct { char nm[32]; u32 nadd; u8 z[64], cm[32][5]; u32 sig[5]; } g_ap[NAP];   // cm: which zone a number of the split is for whom (zmerge.h: 0 the own hunter, 1 + n the others); sig: whose zones are in it
 
 // ---- a stream over memory, with the calls the two loaders make
 typedef struct Mem { const u32 *vt; const u8 *p; u32 n, at; } Mem;
@@ -133,6 +135,22 @@ static int res_name(u32 r, char *out) {
     out[0] = 0; return 0;
 }
 static u32 cut_out(const char *s) { return s[0] && s[1] && s[2] && s[3] == 'A'; }
+// The game leaves out a cut-out material's pixels below this alpha. Where it is low, the alpha above it is shine (Dreadking Mail's cape: 10 of 255):
+// drawn as cover the piece would be a ghost.
+static u32 cut_ref(u32 mat) { return U32(mat, 0x14) >> 14 & 255; }
+static u32 cut_soft(u32 mat) { return U32(mat, 0x30) != 0x62B2D186u; }   // blended into what is behind it: there the alpha is how much
+#ifdef ZP_TEST
+static u32 g_told, g_topen;   // the cut-out rule of 0.26; the page both sticks open, 0 the painter
+#ifndef ZP_LOOKS
+#define ZP_LOOKS {684, 1, 0}, {684, 1, 1}
+#endif
+static const struct { u16 m; u8 p, sex; } TL[] = {ZP_LOOKS};
+#else
+#define g_told 0
+#endif
+// Below 64 the alpha is mostly shine, so blending with it leaves a ghost: those get a copy of the picture cut where the game cuts it
+// (matchview.h: mx_cut, iv_cut) and are drawn solid until it is there.
+static int cut_solid(u32 mat) { return !g_told && !cut_soft(mat) && cut_ref(mat) < 64; }
 static u32 glow_mask(const u32 *c) { u32 m = 0; if (!WO) return 0; for (u32 i = 1; i < NZ; i++) if (GLOW(c[i])) m |= 1u << i; return m; }
 #ifdef ZP_TEST
 #define ZP_ANY 1
@@ -142,6 +160,7 @@ static u32 glow_mask(const u32 *c) { u32 m = 0; if (!WO) return 0; for (u32 i = 
 #ifndef ZP_OPEN
 #define ZP_OPEN 1   // test builds: the page both sticks open
 #endif
+#include "remote.h"
 static char g_want[32]; static u32 g_wantn;   // the piece being loaded again, and how often it was read
 static u32 g_mr[4096];   // the models seen loading, by address
 #define MR(r) (((r) >> 4 ^ (r) >> 16) & 4095)
@@ -158,12 +177,12 @@ static void note_cn(const char *nm, const u8 *m, u32 len) {   // under lock()
 }
 static u32 run(int k, u32 res, u32 stream, u32 c, u32 d) {
     u32 (*orig)(u32, u32, u32, u32) = (u32 (*)(u32, u32, u32, u32))g_o[k];
-    char nm[32]; Work *w = 0; static Zon zs[NW + NWB]; u32 wi = 0;
+    char nm[32]; Work *w = 0; static Zon zs[NW + NWB]; u32 wi = 0, sig[NOWN] = {0}; u8 cm[NCOMB][NOWN];
     if (!ok(res) || !ok(stream) || !res_name(res, nm)) return orig(res, stream, c, d);
     if (!k) { g_mr[MR(res)] = res; if (streq(nm, g_want)) g_wantn++; }
     u32 vt = U32(stream, 0), len = ((u32 (*)(u32))U32(vt, 0x4C))(stream), n = 0, gm = 0;
     int big = len > CMAX, go = !big;
-    if (big && len <= CBIG && lock()) { if (g_open || st_find(nm) != ~0u) go = big_room(); unlock(); }   // (a large piece is only read when it is painted or being painted)
+    if (big && len <= CBIG && lock()) { if (g_open || st_find(nm) != ~0u || rp_any(nm)) go = big_room(); unlock(); }   // (a large piece is only read when it is painted or being painted)
     if (!go) return orig(res, stream, c, d);
     u32 w0 = big ? NW : 0, w1 = big ? NW + NWB : NW, c0 = big ? NC : 0, c1 = big ? NC + NCB : NC;
     for (u32 t = 0; t < 2000000 && !w; t++) for (wi = w0; wi < w1; wi++) if (!g_w[wi].busy && !__atomic_exchange_n(&g_w[wi].busy, 1u, __ATOMIC_ACQUIRE)) { w = &g_w[wi]; break; }
@@ -171,7 +190,8 @@ static u32 run(int k, u32 res, u32 stream, u32 c, u32 d) {
     u32 got = ((u32 (*)(u32, void *, u32))U32(vt, 0x34))(stream, w->in, len), zn = 0;
     if (lock()) {
         u32 e = st_find(nm);
-        if (e != ~0u && (zn = r32(g_st + e + 32)) <= ZCAP) { cpw(w->zon, g_st + e + EH, zn); gm = glow_mask((const u32 *)(g_st + e + 36)); } else zn = 0;
+        if (e == ~0u || (zn = r32(g_st + e + 32)) > ZCAP) zn = 0;
+        zn = zones_of(nm, g_st + e + EH, zn, zn ? glow_mask((const u32 *)(g_st + e + 36)) : 0, w->zon, ZCAP, &gm, cm, sig);
         if (k && got == len) note_cn(nm, w->in, len);
         if (!k && got == len) {   // remember the original
             u32 b = c0; for (u32 i = c0; i < c1; i++) { if (streq(g_c[i].nm, nm)) { b = i; break; } if (g_c[i].age < g_c[b].age) b = i; }
@@ -183,8 +203,8 @@ static u32 run(int k, u32 res, u32 stream, u32 c, u32 d) {
     if (got == len && zn && zon_open(z, w->zon, zn) && (z->glow = gm, 1)) n = k ? split_mrl(w->in, len, z, w->out, w->cap) : split_mod(w->in, len, z, w->out, w->cap);
     if (zn) forge_log(n ? 1 : 2, "[zonepaint] %s %s: %u bytes -> %u%s", nm, k ? "materials" : "model", len, n, n ? "" : " (the zones don't fit this file, left as it is)");
     if (!k && lock()) {
-        u32 b = 64; for (u32 i = 0; i < 64; i++) { if (streq(g_ap[i].nm, nm)) { b = i; break; } if (b == 64 && !g_ap[i].nm[0]) b = i; }
-        if (b < 64) { u32 j = 0; for (; nm[j]; j++) g_ap[b].nm[j] = nm[j]; g_ap[b].nm[j] = 0; u32 na = n ? z->nadd : 0; for (j = 0; j < na; j++) g_ap[b].z[j] = (u8)r32(z->add + 128 * j + 124); for (j = 0; n && j < z->nadd && na < 64; j++) if (zglow(z, j)) g_ap[b].z[na++] = g_ap[b].z[j] | 0x80 | (nm[0] != 'w' && cut_out((const char *)z->add + 128 * j) ? 0x40 : 0); g_ap[b].nadd = na; }
+        u32 b = NAP; for (u32 i = 0; i < NAP; i++) { if (streq(g_ap[i].nm, nm)) { b = i; break; } if (b == NAP && !g_ap[i].nm[0]) b = i; } if (b == NAP && n) for (u32 i = 0; i < NAP; i++) if (!g_ap[i].nadd) { b = i; break; }
+        if (b < NAP) { cpw(g_ap[b].cm, cm, sizeof cm); cpw(g_ap[b].sig, sig, sizeof sig); u32 j = 0; for (; nm[j]; j++) g_ap[b].nm[j] = nm[j]; g_ap[b].nm[j] = 0; u32 na = n ? z->nadd : 0; for (j = 0; j < na; j++) g_ap[b].z[j] = (u8)r32(z->add + 128 * j + 124); for (j = 0; n && j < z->nadd && na < 64; j++) if (zglow(z, j)) g_ap[b].z[na++] = g_ap[b].z[j] | 0x80 | (nm[0] != 'w' && cut_out((const char *)z->add + 128 * j) ? 0x40 : 0); g_ap[b].nadd = na; }
         unlock();
     }
     Mem m = {g_vt, n ? w->out : w->in, n ? n : got, 0};
@@ -197,7 +217,7 @@ static int body_in(u32 res, u32 sp); static void body_out(int k);
 u32 mod_hook(u32 a, u32 b, u32 c, u32 d) { volatile u32 here = 0; int k = body_in(a, (u32)&here); u32 r = run(0, a, b, c, d); body_out(k); return r; }
 u32 mrl_hook(u32 a, u32 b, u32 c, u32 d) { return run(1, a, b, c, d); }
 
-// ---- the save file: "ZPT3", u32 the pad whose buttons are shown, and the lists ("ZPT2" until 0.8: no pigments; "ZPT1" until 0.6: no pad, 9 colours a list)
+// ---- the save file: "ZPT4", u32 the pad whose buttons are shown, and the lists ("ZPT3" until 0.26: no matched colors; "ZPT2" until 0.8: no pigments; "ZPT1" until 0.6: no pad, 9 colours a list)
 static u32 g_loaded, g_wait, g_save; static char g_path[64]; static u32 g_pad;   // 0 automatic, 1 PlayStation, 2 Xbox, 3 Switch
 EXPORT volatile u32 mhgu_whiteout;   // written by the whiteout engine module (0.6 on) once this plugin is loaded: its version; 0 = no shader
 EXPORT volatile u32 mhgu_pad_type;   // written by the padtype engine module: the controller used last, numbered as g_pad; 0 = no module
@@ -241,9 +261,9 @@ static int save_pig(void) {
 static void load(void) {
     if (g_wait) { g_wait--; return; }
     if (!io_begin(F_ZON)) { g_wait = 30; return; }
-    u32 n = io_read(), id = n ? r32(g_io) : 0; if (id != 0x3154505A && id != 0x3254505A && id != 0x3354505A) n = 0;
+    u32 n = io_read(), id = n ? r32(g_io) : 0; if (id != 0x3154505A && id != 0x3254505A && id != 0x3354505A && id != 0x3454505A) n = 0;
     forge_fs_unmountSaveData();
-    int v1 = n && id == 0x3154505A; u32 o = v1 ? 4 : 8, c = 0, eh = v1 ? 72 : id == 0x3254505A ? EP : EH, w = 0;
+    int v1 = n && id == 0x3154505A; u32 o = v1 ? 4 : 8, c = 0, eh = v1 ? 72 : id == 0x3254505A ? EP : id == 0x3354505A ? EK : EH, w = 0;
     if (!lock()) return;
     if (n >= 8 && !v1) { g_pad = r32(g_io + 4); if (g_pad < 3) g_pad = g_pad ? g_pad + 1 : 0; else g_pad &= 3; }   // (0.7 kept 0 PlayStation, 1 Xbox, 2 Switch)
     while (n && o + eh <= n) {   // only whole entries
@@ -256,7 +276,7 @@ static void load(void) {
 }
 static int save(void) {
     if (!lock()) return 0;
-    u32 n = g_stn + 8; w32(g_io, 0x3354505A); w32(g_io + 4, g_pad | 0x100); cpw(g_io + 8, g_st, g_stn); unlock();
+    u32 n = g_stn + 8; w32(g_io, 0x3454505A); w32(g_io + 4, g_pad | 0x100); cpw(g_io + 8, g_st, g_stn); unlock();
     if (!io_begin(F_ZON)) return 0;
     u32 e = io_write(n);
     forge_fs_unmountSaveData();
@@ -264,6 +284,7 @@ static int save(void) {
     return !e;
 }
 
+#include "match.h"
 #include "body.h"
 // ---- the hunter
 static u32 hunter(void) {
@@ -298,16 +319,20 @@ static u32 param(u32 mat, u32 tag) {   // where a material keeps a shader value
 }
 #define INVX 24.0f   // what whiteout.c (0.2) reads as inverted
 static const float GLOWV[4] = {0, 0.3f, 0.6f, 1.0f};
-static u32 g_ovra[18][2], g_unpig;   // surfaces whose armor pigment (the game's own color, 0x16D y z w) we hold at white; hunters who get it back (1 ours, 2 the menu's)
-static u32 g_wasa[18][2];   // materials we have coloured, by slot (the preview hunter's from 9)
-static void colour(u32 pl, u32 slot, u32 who) {
-    u32 part = U32(pl, PARTS + 4 * slot); char nm[32]; u32 col[NZ], nadd = 0; u8 pz[NZ]; static u8 zz_[18][64]; static char last_[18][32]; u8 (*zz)[64] = zz_ + who; char (*last)[32] = last_ + who; u32 (*g_was)[2] = g_wasa + who, (*ovr)[2] = g_ovra + who;
+#define NROW 54u   // rows of nine slots: 0 the hunter who plays here, 9 the menu's, 18 + 9 k the one at place k of sPlayer
+static u32 g_ovra[NROW][2], g_unpig;   // surfaces whose armor pigment (the game's own color, 0x16D y z w) we hold at white; hunters who get it back (a bit a row / 9)
+static u32 g_wasa[NROW][2];   // materials we have coloured, by slot (the preview hunter's from 9)
+static u32 g_packa[NROW][64][4]; static float g_capa[NROW][64][3];   // the surfaces that match colors: what we wrote (match.h), and the game's own pigment there
+static void colour(u32 pl, u32 slot, u32 who, u32 mem) {   // mem: the other player's number, 4 = none (he only gets the light on shared surfaces put out)
+    u32 part = U32(pl, PARTS + 4 * slot); char nm[32]; u32 col[NZ], nadd = 0; u8 pz[NZ]; const Pig *pg[NZ]; MKey mk[NZ]; static u8 zz_[NROW][64]; static char last_[NROW][32]; u8 (*zz)[64] = zz_ + who; char (*last)[32] = last_ + who; u32 (*g_was)[2] = g_wasa + who, (*ovr)[2] = g_ovra + who;
     if (!ok(part) || U32(part, PART_BUSY) > 1) return;
     piece_name(pl, slot, nm); if (!nm[0] || !lock()) return;
-    if (!streq(nm, last[slot])) { cp((u8 *)last[slot], (u8 *)nm, 32); g_was[slot][0] = g_was[slot][1] = ovr[slot][0] = ovr[slot][1] = 0; }
-    u32 e = st_find(nm); for (u32 i = 0; i < NZ; i++) { col[i] = e == ~0u ? 0 : r32(g_st + e + 36 + 4 * i); pz[i] = e == ~0u ? 0 : g_st[e + EP + i]; }
-    for (u32 i = 0; i < NC + NCB; i++) if (g_c[i].n && streq(g_c[i].nm, nm)) { g_c[i].age = ++g_age; break; }   // (what is worn stays readable, however many others walk by)
-    for (u32 i = 0; i < 64; i++) if (streq(g_ap[i].nm, nm)) { nadd = g_ap[i].nadd; cp(zz[slot], g_ap[i].z, nadd); break; }
+    if (!streq(nm, last[slot])) { cp((u8 *)last[slot], (u8 *)nm, 32); g_was[slot][0] = g_was[slot][1] = ovr[slot][0] = ovr[slot][1] = 0; memset(g_packa[who + slot], 0, sizeof g_packa[0]); memset(g_capa[who + slot], 0, sizeof g_capa[0]); }
+    int rem = who > 9; u32 e = rem ? ~0u : st_find(nm); RPiece *rp = rem ? rp_find(mem, nm) : 0; u8 zm[32]; u32 own = rem ? mem + 1 : 0;
+    for (u32 i = 0; i < NZ; i++) { col[i] = rp ? rp->col[i] : e == ~0u ? 0 : r32(g_st + e + 36 + 4 * i); pz[i] = rp ? rp->pz[i] : e == ~0u ? 0 : g_st[e + EP + i]; pg[i] = rp ? pz[i] & 0x80 ? &rp->pig[i] : 0 : pig_on(pz[i]) ? &g_pig[(pz[i] & 0x7F) - 1] : 0; }
+    if (rp) cpw(mk, rp->mk, sizeof mk); else if (e != ~0u) cpw(mk, g_st + e + EK, sizeof mk); else memset(mk, 0, sizeof mk);
+    if (!rem) for (u32 i = 0; i < NC + NCB; i++) if (g_c[i].n && streq(g_c[i].nm, nm)) { g_c[i].age = ++g_age; break; }   // (what is worn stays readable, however many others walk by)
+    for (u32 i = 0; i < NAP; i++) if (streq(g_ap[i].nm, nm)) { nadd = g_ap[i].nadd; cp(zz[slot], g_ap[i].z, nadd); for (u32 k = 0; k < 32; k++) zm[k] = own < NOWN ? g_ap[i].cm[k][own] : 0; break; }
     unlock();
     u32 n = U32(part, 0xFC); if (n > 64 || n < nadd) return;
 #ifdef ZP_TEST
@@ -315,10 +340,10 @@ static void colour(u32 pl, u32 slot, u32 who) {
         u32 ix = U32(m, 0x84), tb = U32(m, 0x34), c_ = U32(m, 0x94); for (u32 j = 0; j < c_ && j < 24; j++) { u32 e = tb + 12 * U32(ix, 4 * j), v = U32(e, 4) & ~0xFu; if (ok(v)) forge_log(1, "[zonepaint] TEST   %u %08X %d %d %d %d  %d %d %d %d", i, U32(e, 0), (int)(F32(v, 0) * 1000), (int)(F32(v, 4) * 1000), (int)(F32(v, 8) * 1000), (int)(F32(v, 12) * 1000), (int)(F32(v, 16) * 1000), (int)(F32(v, 20) * 1000), (int)(F32(v, 24) * 1000), (int)(F32(v, 28) * 1000)); } } }
 #endif
     for (u32 i = 0; i < n; i++) {
-        u32 z = i < n - nadd ? 0 : zz[slot][i - (n - nadd)], gz = z & 0xC0, c = (z &= 0x3F) < NZ ? col[z] : 0, bit = 1u << (i & 31), mat = mat_at(part, i);
+        u32 z = i < n - nadd ? 0 : zz[slot][i - (n - nadd)], gz = z & 0xC0; z = z & 0x3F ? zm[z & 31] : 0; if (z >= NZ) z = 0; u32 c = col[z], bit = 1u << (i & 31), mat = mat_at(part, i);
         if (mat && gz) {   // the light on top: the zone's color as it is right now, whatever the surface shows
-            u32 v = param(mat, 0x214), w = param(mat, 0x16D); float o[3], s = GLOWV[GLOW(c)];
-            if (pig_on(pz[z])) pig_now(&g_pig[(pz[z] & 0x7F) - 1], o); else for (u32 k = 0; k < 3; k++) o[k] = (float)(c >> (16 - 8 * k) & 255) * (1.0f / 255.0f);
+            u32 v = param(mat, 0x214), w = param(mat, 0x16D); float o[3], s = z ? GLOWV[GLOW(c)] : 0;
+            if (pg[z]) pig_now(pg[z], o); else for (u32 k = 0; k < 3; k++) o[k] = (float)(c >> (16 - 8 * k) & 255) * (1.0f / 255.0f);
             if (v) for (u32 k = 0; k < 3; k++) F32(v, 4 * k) = 1.0f;
             if (w) { for (u32 k = 0; k < 3; k++) F32(w, 4 + 4 * k) = o[k] * o[k] * s;   // (squared: added light washes a pale color out)
                 F32(w, 0) = gz & 0x40 ? 30.0f : 28.0f; }   // (whiteout.c 0.4: a light of its own; without it a lit second skin)
@@ -327,12 +352,21 @@ static void colour(u32 pl, u32 slot, u32 who) {
         if (!mat || (!(c & C_SET) && !(g_was[slot][i >> 5] & bit))) continue;
         u32 grp = U32(mat, 0x18) >> 22 & 0xFF, v = param(mat, 0x214), w = param(mat, 0x16D);
         if (!z && slot < 5 && (grp == 1 || grp == 2)) continue;   // (hair and skin keep the game's colour unless painted)
-        if (v && (c & C_SET) && pig_on(pz[z])) { float o[3]; pig_now(&g_pig[(pz[z] & 0x7F) - 1], o); for (u32 k = 0; k < 3; k++) F32(v, 4 * k) = o[k]; }
+        if (w && z < NZ && grp != 1 && mk_on(c, &mk[z])) {   // only the pixels near the picked color: the shader does it all, the tint stays out of it
+            float o[3], pc[3], *cap = g_capa[who + slot][i]; u32 *p = g_packa[who + slot][i]; if (pg[z]) pig_now(pg[z], o); else for (u32 k = 0; k < 3; k++) o[k] = (float)(c >> (16 - 8 * k) & 255) * (1.0f / 255.0f);
+            if (slot < 5 && grp == 3 && !p[0] && (F32(w, 4) > 1.0f || (ovr[slot][i >> 5] & bit))) { g_unpig |= 1u << who / 9; ovr[slot][i >> 5] &= ~bit; cap[0] = cap[1] = cap[2] = 1; if (F32(w, 4) <= 1.0f) for (u32 k = 1; k < 4; k++) F32(w, 4 * k) = 1.0f; }   // (held at white until now: the game is asked for its pigment again)
+            else if (!p[0] && F32(w, 4) > 1.0f) cap[0] = cap[1] = cap[2] = 1;
+            if (F32(w, 4) <= 1.0f) for (u32 k = 0; k < 3; k++) cap[k] = F32(w, 4 + 4 * k);
+            for (u32 k = 0; k < 3; k++) pc[k] = cap[k]; if (v) for (u32 k = 0; k < 3; k++) F32(v, 4 * k) = 1.0f;
+            mk_pack(&mk[z], o, pc, tex_lin(mat), p); for (u32 k = 0; k < 4; k++) U32(w, 4 * k) = p[k]; g_was[slot][i >> 5] |= bit; continue;
+        }
+        if (g_packa[who + slot][i][0]) { g_packa[who + slot][i][0] = 0; if (w && F32(w, 4) > 1.0f) for (u32 k = 0; k < 3; k++) F32(w, 4 + 4 * k) = g_capa[who + slot][i][k]; }   // matching no longer: the pigment comes back
+        if (v && (c & C_SET) && pg[z]) { float o[3]; pig_now(pg[z], o); for (u32 k = 0; k < 3; k++) F32(v, 4 * k) = o[k]; }
         else if (v) for (u32 k = 0; k < 3; k++) F32(v, 4 * k) = c & C_SET ? (float)(c >> (16 - 8 * k) & 255) * (1.0f / 255.0f) : 1.0f;
         if (w && grp != 1) F32(w, 0) = INV(c) ? INVX : WHITE(c) ? 16.0f : 0.0f;
         if (w && slot < 5 && grp == 3) {   // whiteout: the picked color alone. The game would multiply its armor pigment into it (red over a blue pigment: black)
             if (WHITE(c)) { for (u32 k = 1; k < 4; k++) F32(w, 4 * k) = 1.0f; ovr[slot][i >> 5] |= bit; }
-            else if (ovr[slot][i >> 5] & bit) { ovr[slot][i >> 5] &= ~bit; g_unpig |= who ? 2 : 1; }
+            else if (ovr[slot][i >> 5] & bit) { ovr[slot][i >> 5] &= ~bit; g_unpig |= 1u << who / 9; }
         }
         if (c & C_SET) g_was[slot][i >> 5] |= bit; else g_was[slot][i >> 5] &= ~bit;
     }
@@ -345,10 +379,13 @@ static u32 menu_hunter(void) {   // the one the game shows in menus: Character S
     return pl;
 }
 static void live_paint(u32 pl, u32 s);
+static u32 g_nsp, g_lpl; static int rem_of(u32 pl);   // netlook.h
+static u32 row_pl(u32 r) { if (r < 2) return r ? menu_hunter() : hunter(); u32 p = ok(g_nsp) ? U32(g_nsp, 0x1C + 4 * (r - 2)) : 0; return ok(p) && p != g_lpl ? p : 0; }   // whose row it is
+static void colour_other(u32 pl, u32 s) { for (u32 k = 0; ok(g_nsp) && k < 4; k++) if (U32(g_nsp, 0x1C + 4 * k) == pl && pl != g_lpl) { int m = rem_of(pl); colour(pl, s, 18 + 9 * k, m < 0 ? 4 : (u32)m); return; } }
 static void paint_one(u32 pl, u32 s) {
     live_paint(pl, s);
     if (!paints(s) || !ok(pl)) return;
-    if (((u32 (*)(u32))(T + 0x27BCD0u))(pl) & 1) colour(pl, s, 0); else if (menu_hunter() == pl) colour(pl, s, 9);
+    if (((u32 (*)(u32))(T + 0x27BCD0u))(pl) & 1) colour(pl, s, 0, 0); else if (menu_hunter() == pl) colour(pl, s, 9, 0); else colour_other(pl, s);
 }
 static void paint_look(u32 pl, u32 s, void *orig);
 void paint_hook(u32 pl, u32 s) { paint_look(pl, s, g_op[0]); paint_one(pl, s); }
@@ -364,7 +401,8 @@ static u32 wclass(u32 pl) { u32 w = U32(pl, 0x13C4); return ok(w) ? U8(w, 0x4D4)
 #ifndef WAIT
 #define WAIT 6   // frames between letting go of the piece's textures and swapping it out: the pages already on their way to the screen still draw with them
 #endif
-static void *g_oreq; static u32 g_hold, g_rslot, g_step, g_rw, g_rt, g_rn; static struct { u32 slot, model, bare, done; } g_r[2];
+#define NRL 45u
+static void *g_oreq; static u32 g_rpl, g_hold, g_rmask, g_step, g_rw, g_rt, g_rn; static struct { u32 slot, model, bare, done, pl; } g_r[NRL];
 // The game's request as it is without anyone's hook: a transmog mod between us and it would turn the other model back into its look.
 static u32 req_plain(u32 pl, u32 slot, u32 model) {
     if (slot == 8) { u32 k = wclass(pl) - 1; if (k > 13 || !(0x3745u >> k & 1)) return 1; }
@@ -380,32 +418,47 @@ u32 req_hook(u32 a, u32 b, u32 c, u32 d) {
     if (b < 9 && ok(a) && (((u32 (*)(u32))(T + 0x27BCD0u))(a) & 1)) { g_asked[b][0] = a; g_asked[b][1] = c; }
     if (b < 9 && a == g_pvh && a) g_asked[b][2] = c;
     rem_asked(a, b, c);
-    if (g_hold && a == g_hold) for (u32 i = 0; i < g_rn; i++) if (b == g_r[i].slot) return req_plain(a, b, g_r[i].bare);
+    if (g_hold) for (u32 i = 0; i < g_rn; i++) if (a == g_r[i].pl && b == g_r[i].slot) return req_plain(a, b, g_r[i].bare);
     if (b > 8 || !ok(a)) return ((u32 (*)(u32, u32, u32, u32))g_oreq)(a, b, c, d);
     u32 f, m = look_req(a, b, c, &f); if (f) g_fnow = a; m = ((u32 (*)(u32, u32, u32, u32))g_oreq)(a, b, m, d); if (f) g_fnow = 0; return m;
 }
 static u32 g_held;   // the piece came back without being read: someone else here has the same file in use
-static void reload(u32 slot) { if (!g_step) { g_held = g_wantn = 0; u32 pl = hunter(); g_want[0] = 0; if (pl) piece_name(pl, slot, g_want); g_rslot = slot; g_step = 1; g_rt = g_rw = g_rn = 0; } }
-static void reload_step(void) {
+static u32 g_nask[4][9][2];   // (netlook.h) the same for the others, by their place
+static int two(u32 pl) { return wclass(pl) == 4 || wclass(pl) == 10; }
+static int here(u32 pl) { if (pl == hunter()) return 1; for (u32 k = 0; ok(g_nsp) && k < 4; k++) if (pl && U32(g_nsp, 0x1C + 4 * k) == pl) return 1; return 0; }
+static void reload_mask(u32 pl, u32 mask) { if (g_step || !pl || !mask) return; if (mask >> 7) mask |= 0x180; g_held = g_wantn = 0; g_want[0] = 0; u32 f = 0; while (!(mask >> f & 1)) f++; piece_name(pl, f, g_want); g_rmask = mask; g_rpl = pl; g_step = 1; g_rt = g_rw = g_rn = 0; }   // several pieces at once: the game hides a hunter while a piece loads
+static void reload(u32 slot) { reload_mask(hunter(), 1u << slot); }
+static int reload_take(u32 pl, u32 s0, u32 s1) {   // this hunter's part of it; 0 = something is still loading
+    for (u32 s = s0; s <= s1 && g_rn < NRL; s++) {
+        u32 part = U32(pl, PARTS + 4 * s), now, k = 0; if (!ok(part) || (s == 8 && !weapon_model(part))) continue;
+        if (U32(part, PART_BUSY) > 1) return 0;
+        now = U32(part, PART_LOADED); if (now > 0xFFF) continue; u32 *q = pl == hunter() ? g_asked[s] : 0; while (!q && k < 4) { if (g_nask[k][s][0] == pl) q = g_nask[k][s]; k++; }
+        g_r[g_rn].pl = pl; g_r[g_rn].slot = s; g_r[g_rn].model = q && q[0] == pl ? q[1] : now; g_r[g_rn].done = 0; g_r[g_rn].bare = now == 1 ? (s > 6 && two(pl) ? 3 : 2) : 1; g_rn++;
+    }
+    return 1;
+}
+static void reload_step(void) {   // everybody here who wears the piece puts it off for a moment, or its file is not read again
     if (!g_step) return;
-    u32 pl = hunter(); u32 (*req)(u32, u32, u32) = (u32 (*)(u32, u32, u32))(T + OFF_REQ); g_rt++;
-    if (!pl || g_rt > 900) { forge_log(2, "[zonepaint] loading again given up at step %u", g_step); g_step = g_hold = 0; return; }
+    u32 (*req)(u32, u32, u32) = (u32 (*)(u32, u32, u32))(T + OFF_REQ); g_rt++;
+    if (!here(g_rpl) || g_rt > 900) { forge_log(2, "[zonepaint] loading again given up at step %u", g_step); g_step = g_hold = 0; return; }
     if (g_step == 1) {   // what is worn now
-        if (g_rt < WAIT) return;
-        for (u32 s = g_rslot > 6 ? 7 : g_rslot; s <= (g_rslot > 6 ? 8 : g_rslot); s++) {
-            u32 part = U32(pl, PARTS + 4 * s), now; if (!ok(part) || (s == 8 && !weapon_model(part))) continue;
-            if (U32(part, PART_BUSY) > 1) { g_rn = 0; return; }
-            now = U32(part, PART_LOADED); if (now > 0xFFF) continue;
-            g_r[g_rn].slot = s; g_r[g_rn].model = g_asked[s][0] == pl ? g_asked[s][1] : now; g_r[g_rn].done = 0; g_r[g_rn].bare = now == 1 ? (s > 6 && (wclass(pl) == 4 || wclass(pl) == 10) ? 3 : 2) : 1; g_rn++;
+        if (g_rt < WAIT) return; g_rn = 0;
+        for (u32 r = 0; r < 7; r++) {   // his first, then the others' that are the same file
+            u32 pl = r ? r == 2 ? 0 : row_pl(r - 1) : g_rpl; char a[32], b[32]; if (!pl || (r && pl == g_rpl) || !U32(pl, 0x13C4)) continue;
+            for (u32 s = 0; s < 9; s++) {
+                if (!(g_rmask >> s & 1)) continue; if (r) { if (s > 6 && wclass(pl) != wclass(g_rpl)) continue; piece_name(g_rpl, s, a); piece_name(pl, s, b); if (!a[0] || !streq(a, b)) continue; }
+                if (!reload_take(pl, s > 6 ? 7 : s, s > 6 ? 8 : s)) { g_rn = 0; return; } if (s == 7) s = 8;
+            }
         }
         if (!g_rn) { g_step = 0; return; }
-        g_hold = pl; g_step = 2;
+        g_hold = 1; g_step = 2;
     }
-    u32 all = 1; for (u32 i = 0; i < g_rn; i++) { u32 p = U32(pl, PARTS + 4 * g_r[i].slot); if (!ok(p) || U32(p, PART_BUSY) > 1) all = 0; }
+    for (u32 i = 0; i < g_rn; i++) if (!here(g_r[i].pl)) g_r[i--] = g_r[--g_rn];   // (left in between)
+    u32 all = 1; for (u32 i = 0; i < g_rn; i++) { u32 p = U32(g_r[i].pl, PARTS + 4 * g_r[i].slot); if (!ok(p) || U32(p, PART_BUSY) > 1) all = 0; }
     if (!all) return;
     if (g_step == 2 || g_step == 4) {
         if (g_step == 4) g_hold = 0;
-        for (u32 i = 0; i < g_rn; i++) if (!g_r[i].done) { if (g_step == 2 ? req_plain(pl, g_r[i].slot, g_r[i].bare) : req(pl, g_r[i].slot, g_r[i].model)) g_r[i].done = 1; else all = 0; }
+        for (u32 i = 0; i < g_rn; i++) if (!g_r[i].done) { if (g_step == 2 ? req_plain(g_r[i].pl, g_r[i].slot, g_r[i].bare) : req(g_r[i].pl, g_r[i].slot, g_r[i].model)) g_r[i].done = 1; else all = 0; }
         if (all) { g_step++; g_rw = 0; }
     } else if (++g_rw >= 10) { for (u32 i = 0; i < g_rn; i++) g_r[i].done = 0; if (g_step == 3) g_step = 4; else { g_step = 0; g_held = g_want[0] && !g_wantn; if (g_held) forge_log(1, "[zonepaint] %s is in use elsewhere, not read again", g_want); } }
 }
@@ -450,15 +503,16 @@ static u32 base_tex(u32 mat) {   // the material's base picture (parameter 0x371
 // an armor picture is cover only on the cut-out materials (XfBA..), elsewhere it says where the game's pigment goes.
 static const u32 VIEW[2][2][10] = {{{8, 0, 0, 0, 0, 0, 0x01040302}, {8, 0, 0, 0, 0, 0, 0x01030303}}, {{8, 0, 0, 0, 0, 0, 0x05040302}, {8, 0, 0, 0, 0, 0, 0x05030303}}};
 static const u32 VINV[10] = {8, 0, 0, 0, 0, 0, 0x03010101};   // white, as solid as the picture is light: in black over the plain color it gives the inverted look
+static u32 mx_cut(u32 m, u32 ref);
 static void tex_frame(u32 pl) {
     u32 part = U32(pl, PARTS + 4 * g_slot), good = 0; char nm[32];
     if (!g_step && ok(part) && U32(part, PART_BUSY) <= 1) { piece_name(pl, g_slot, nm); good = streq(nm, g_nm); }
     if (!good) { tex_drop(); return; }
     for (u32 i = 0; i < M.nmat; i++) {
-        u32 m = mat_at(part, i), t = m ? base_tex(m) : 0;
+        u32 m = mat_at(part, i), t = m ? base_tex(m) : 0, k = !Weap && cut_out(M.mname[i]) && m, c = k && t && cut_solid(m) ? mx_cut(i, cut_ref(m)) : 0;   // (on weapons the alpha is mostly shine: solid)
+        if (c) t = c; else if (k && cut_solid(m)) k = 0;
         if (t == g_texp[i]) continue;
         if (g_texp[i]) { forge_graphics_unregisterTexture(g_tex[i]); if (g_grey[i]) forge_graphics_unregisterTexture(g_grey[i]); if (g_inv[i]) forge_graphics_unregisterTexture(g_inv[i]); }
-        u32 k = !Weap && cut_out(M.mname[i]);   // (on weapons the alpha is mostly shine: solid)
         g_texp[i] = 0; g_grey[i] = g_inv[i] = 0; g_tex[i] = t ? forge_graphics_registerTexture(t, (u32)VIEW[k][0]) : 0;
         if (g_tex[i]) { g_texp[i] = t; g_grey[i] = forge_graphics_registerTexture(t, (u32)VIEW[k][1]); g_inv[i] = forge_graphics_registerTexture(t, (u32)VINV); }
     }
@@ -476,18 +530,18 @@ static int store(int zones) {
     e = st_find(g_nm);
     if (!zones && e != ~0u) { n = r32(g_st + e + 32); if (n > ZCAP) n = 0; cpw(g_zb, g_st + e + EH, n); }
     if (e != ~0u) { u32 s = EH + r32(g_st + e + 32); for (u32 i = e; i + s < g_stn; i += 4) *(u32 *)(g_st + i) = *(u32 *)(g_st + i + s); g_stn -= s; }
-    for (u32 i = 0; i < NZ; i++) any |= g_col[i] | g_pz[i];
+    for (u32 i = 0; i < NZ; i++) any |= g_col[i] | g_pz[i] | g_mk[i].key;
     if (n || any) {
         if (g_stn + EH + n > sizeof g_st) { unlock(); return 0; }
         u8 *o = g_st + g_stn; for (u32 i = 0; i < 32; i++) o[i] = 0; for (u32 i = 0; g_nm[i] && i < 31; i++) o[i] = (u8)g_nm[i];
-        w32(o + 32, n); for (u32 i = 0; i < NZ; i++) { w32(o + 36 + 4 * i, g_col[i]); o[EP + i] = g_pz[i]; } o[EP + NZ] = 0; cpw(o + EH, g_zb, n); g_stn += EH + n;
+        w32(o + 32, n); for (u32 i = 0; i < NZ; i++) { w32(o + 36 + 4 * i, g_col[i]); o[EP + i] = g_pz[i]; } o[EP + NZ] = 0; cpw(o + EK, g_mk, sizeof g_mk); cpw(o + EH, g_zb, n); g_stn += EH + n;
     }
     unlock(); g_save = 60; return 1;
 }
 static u32 cval(u32 z) { return g_col[z] ? g_col[z] : DEF[z] | C_WHITE; }   // a zone's colour, on or off
 static u32 sval(u32 z) { return g_col[z] ? g_sh[z] : cval(z); }   // the same as it looks right now (a pigment changes)
 static void show_now(void) { for (u32 z = 0; z < NZ; z++) g_sh[z] = pig_on(g_pz[z]) ? (g_col[z] & 0xFF000000u) | pig_see(&g_pig[(g_pz[z] & 0x7F) - 1]) : g_col[z]; }
-static void pick_zone(u32 z) { g_zone = z; to_hsv(cval(z)); }
+static void pick_zone(u32 z) { g_zone = z; g_side = g_pick = 0; to_hsv(cval(z)); }
 static void lists_new(void);
 static const char *mesh_setup(const char *nm, int weap) {   // g_org into the painter's lists; 0 or why not
     cp((u8 *)g_nm, (const u8 *)nm, 32); Weap = weap; if (g_big && Mt < PM_TB) { mesh_grow(g_bmesh); g_un = g_bun; g_uns = PM_TB; } g_why = mesh_load(g_org, g_orgn); g_gen++; lists_new(); g_una = g_unn = g_act = 0; tex_drop();
@@ -514,23 +568,23 @@ static void page_piece(u32 pl) {   // make the slot's worn piece the one painted
     }
     if (mesh_setup(nm, g_slot > 6)) { g_state = 3; return; }
     int fix = 0;
-    for (u32 i = 0; i < NZ; i++) g_col[i] = g_pz[i] = 0;
+    for (u32 i = 0; i < NZ; i++) g_col[i] = g_pz[i] = 0; memset(g_mk, 0, sizeof g_mk);
     if (lock()) {
         u32 e = st_find(g_nm); Zon z;
-        if (e != ~0u) { for (u32 i = 0; i < NZ; i++) { g_col[i] = r32(g_st + e + 36 + 4 * i); g_pz[i] = g_st[e + EP + i]; } u32 n = r32(g_st + e + 32);
+        if (e != ~0u) { for (u32 i = 0; i < NZ; i++) { g_col[i] = r32(g_st + e + 36 + 4 * i); g_pz[i] = g_st[e + EP + i]; } cpw(g_mk, g_st + e + EK, sizeof g_mk); u32 n = r32(g_st + e + 32);
             if (n && zon_open(&z, g_st + e + EH, n) && r32(z.b + 4) == r32(g_org + 0x10) && r32(z.b + 8) == r32(g_org + 0x18)) fix = mesh_zones_from(&z); }
         unlock();
     }
     g_state = 2; g_lockv = 0; g_yaw = g_yaw0; g_pitch = g_pitch0; g_zoom = 1; g_oy = 0; pick_zone(g_zone ? g_zone : 1);
     forge_log(1, "[zonepaint] painting %s: %u points, %u triangles, %u islands%s", g_nm, M.nv, M.nt, M.nisl, fix ? ", the other sides painted too" : ""); if (fix) changed();
 }
-static void act_begin(void) { cp(g_un + g_una * g_uns, Zn, M.nt); for (u32 i = 0; i < NZ; i++) { g_unc[g_una][i] = g_col[i]; g_unp[g_una][i] = g_pz[i]; } g_una = (g_una + 1) % UNDO; if (g_unn < UNDO) g_unn++; g_act = 1; g_sgl = 0; }
-static int un_top(u32 *z, u32 *c) { u32 k = (g_una + UNDO - 1) % UNDO; *z = *c = 0; for (u32 i = 0; i < M.nt; i++) if (Zn[i] != g_un[k * g_uns + i]) { *z = 1; break; } for (u32 i = 0; i < NZ; i++) if (g_col[i] != g_unc[k][i] || g_pz[i] != g_unp[k][i]) *c = 1; return *z || *c; }
+static void act_begin(void) { cp(g_un + g_una * g_uns, Zn, M.nt); for (u32 i = 0; i < NZ; i++) { g_unc[g_una][i] = g_col[i]; g_unp[g_una][i] = g_pz[i]; g_unk[g_una][i] = g_mk[i]; } g_una = (g_una + 1) % UNDO; if (g_unn < UNDO) g_unn++; g_act = 1; g_sgl = 0; }
+static int un_top(u32 *z, u32 *c) { u32 k = (g_una + UNDO - 1) % UNDO; *z = *c = 0; for (u32 i = 0; i < M.nt; i++) if (Zn[i] != g_un[k * g_uns + i]) { *z = 1; break; } for (u32 i = 0; i < NZ; i++) if (g_col[i] != g_unc[k][i] || g_pz[i] != g_unp[k][i] || !mk_same(&g_mk[i], &g_unk[k][i])) *c = 1; return *z || *c; }
 static void act_end(void) { u32 z, c; if (g_act && g_unn && !un_top(&z, &c)) { g_una = (g_una + UNDO - 1) % UNDO; g_unn--; } g_act = 0; }   // the button is up: an action that changed nothing is none
 static void changed(void) { g_dirty = 1; g_apply = 0.7f; }
 static void undo(void) {   // the last action of any kind on this piece
     u32 z, c, gm = glow_mask(g_col); g_sgl = 0; act_end(); g_stroke = g_drag = 0; if (!g_unn) { g_msg = "Nothing to undo."; return; }
-    un_top(&z, &c); g_una = (g_una + UNDO - 1) % UNDO; g_unn--; cp(Zn, g_un + g_una * g_uns, M.nt); for (u32 i = 0; i < NZ; i++) { g_col[i] = g_unc[g_una][i]; g_pz[i] = g_unp[g_una][i]; }
+    un_top(&z, &c); g_una = (g_una + UNDO - 1) % UNDO; g_unn--; cp(Zn, g_un + g_una * g_uns, M.nt); for (u32 i = 0; i < NZ; i++) { g_col[i] = g_unc[g_una][i]; g_pz[i] = g_unp[g_una][i]; g_mk[i] = g_unk[g_una][i]; }
     pick_zone(g_zone); g_msg = z ? "Undone: the last painting." : "Undone: the last color change."; if (z || gm != glow_mask(g_col)) changed(); if (c) g_colw = 1;
 }
 static void apply_now(void) {   // the zones onto the worn piece
@@ -539,8 +593,8 @@ static void apply_now(void) {   // the zones onto the worn piece
     g_dirty = 0; tex_drop(); reload(g_slot);
 }
 static void go_slot(u32 s) { if (g_step || s == g_slot) return; apply_now(); tex_drop(); g_slot = s; g_state = 0; g_msg = ""; }
-static void sheets_drop(void);
-static void page_close(void) { apply_now(); g_open = 0; sheets_drop(); font_close(); mui_close(); tex_drop(); if (g_save > 1) g_save = 1; if (g_psave > 1) g_psave = 1; }
+static void sheets_drop(void); static void mx_drop(void);
+static void page_close(void) { apply_now(); g_open = 0; sheets_drop(); font_close(); mui_close(); tex_drop(); mx_drop(); if (g_save > 1) g_save = 1; if (g_psave > 1) g_psave = 1; }
 
 static int hot(MuiRect r) { return g_px >= r.x && g_px < r.x + r.w && g_py >= r.y && g_py < r.y + r.h; }
 static int g_click, g_holdb; static const char *g_help;
@@ -567,6 +621,11 @@ static int row(MuiRect r, const char *s, int on, const char *help) {   // a line
 static void row_off(MuiRect r, const char *s) {   // a line that needs the shader module, without it: gray, and a press says why
     g_box(r.x, r.y + r.h - 2, r.w, 2, G_LINE); mui_text(r.x + 8, r.y + 6, 15, g_mui_th->text_dim, MUI_LEFT, s); mui_text(r.x + r.w - 10, r.y + 6, 15, g_mui_th->text_dim, MUI_RIGHT, "No shader");
     if (press(r, "")) g_msg = "This needs the Whiteout shader, which is not installed. The mod's README tells how to add it.";
+}
+static int reach(MuiRect r, u32 id, const char *s, u32 v, const char *help) {   // a line with a bar to pull, 0-127
+    int h = hot(r); if (press(r, help)) g_drag = id; if (h || g_drag == id) g_box(r.x, r.y, r.w, r.h - 2, G_GOLD); g_box(r.x, r.y + r.h - 2, r.w, 2, G_LINE); mui_text(r.x + 8, r.y + 6, 15, 0xFFFFFFFFu, MUI_LEFT, s);
+    float bx = r.x + 112, bw = r.w - 122; if (g_drag == id) { float u = (g_px - bx) / bw; v = u <= 0 ? 0 : u >= 1 ? 127 : (u32)(u * 127 + 0.5f); }
+    float f = bw * (float)v / 127; g_box(bx - 2, r.y + 8, bw + 4, 12, G_BLACK); g_box(bx, r.y + 10, f, 8, G_KEY); g_box(bx + f - 3, r.y + 6, 6, 16, 0xFFFFFFFFu); return (int)v;
 }
 static int row_k(MuiRect r, const char *s, int on, int g, const char *help) { int c = row(r, "", on, help); float k = key(r.x + 8, r.y + 3, 22, g); mui_text(r.x + 16 + (k < 26 ? 26 : k), r.y + 6, 15, 0xFFFFFFFFu, MUI_LEFT, s); return c; }
 static u32 g_flat;   // colours only: no pictures, so every zone stands out
@@ -602,11 +661,12 @@ static void lists(void) {   // what the view works on: the piece cut for an exac
 }
 static u32 own_t(int at) { return Cnn ? Par[at] : (u32)at; }   // the piece's own triangle
 static void scan(int at) { lists(); if (!Q.gw) Q.gw = Q.gh = 1; Q.hl = at >= 0; Q.at = at >= 0 ? (u32)at : 0; Q.tool = g_tool; Q.zone = g_zone; vc_run(VC_SCAN); }
-static int full_tool(u32 at) { return Q.hl && Q.at == at && Q.full; }   // (as of this frame's scan) a click there would unpaint
+static int full_tool(u32 at) { return !g_pick && Q.hl && Q.at == at && Q.full; }   // (as of this frame's scan) a click there would unpaint
 static u32 g_small[256 * 224 * 2];   // the grid for pieces that fit without the large room
+static u32 mx_mat(u32 m); static unsigned long long mx_id(u32 m);
 static int view_new(const float *nv, MuiRect r, u32 fine) {   // yaw, pitch, middle, size; fine = 0 while it moves
     u32 w = 256, h = 224; if (g_bdep && fine) { w = DW; h = DH; }
-    Q.tidy = fine ? 4 : mhgu_mesh_view ? 2 : 1; for (u32 i = 0; i < 64; i++) Q.cut[i] = i < M.nmat && !Weap && cut_out(M.mname[i]);
+    Q.tidy = fine ? 4 : mhgu_mesh_view ? 2 : 1; for (u32 i = 0; i < 64; i++) { u32 m = mx_mat(i); Q.cut[i] = m < M.nmat && !Weap && cut_out(M.mname[m]); }
     lists(); Q.D = g_bdep ? (u32)g_bdep : (u32)g_small; Q.gw = w; Q.gh = h;
     for (int i = 0; i < 3; i++) Q.c[i] = M.c[i]; Q.r = M.r; Q.yaw = nv[0]; Q.pitch = nv[1]; Q.cx = nv[2]; Q.cy = nv[3]; Q.sc = nv[4]; Q.x0 = MX(r.x); Q.y0 = MY(r.y); Q.x1 = MX(r.x + r.w); Q.y1 = MY(r.y + r.h);
     return (int)vc_run(VC_VIEW);
@@ -628,8 +688,8 @@ static void draw_mesh(int at) {
     Q.hl = at >= 0; Q.at = at >= 0 ? (u32)at : 0; Q.tool = g_tool; const u16 *Ord = (const u16 *)Q.Ord, *Ok = (const u16 *)Q.Ok;
     for (u32 k = 0; k < Q.nsee;) {   // runs with the same picture; an inverted one twice: its color, then the picture's light parts in black
         u32 c0 = Ok[Ord[k]], kd = c0 >> 6 & 3, m = c0 & 63, e = k + 1; while (e < Q.nsee && (kd == 2 ? Ok[Ord[e]] == c0 : (Ok[Ord[e]] & 255) == (c0 & 255))) e++;
-        unsigned long long id = kd == 3 ? 0 : (kd == 2 ? g_inv : kd == 1 ? g_grey : g_tex)[m];
-        for (u32 z = 0; z < NZ; z++) { u32 c = g_sh[z] & C_SET ? g_sh[z] & 0xFFFFFF : id ? 0xFFFFFF : z ? sval(z) : 0xB4AFA5, o = 0; for (int s = 0; s < 24; s += 8) o |= (u32)((float)(c >> s & 255) * (1 - pulse) + ((float)(q >> s & 255) * 0.7f + 76) * pulse) << s; Q.col[z] = c; Q.hcol[z] = o; }
+        unsigned long long id = kd == 3 ? 0 : (kd == 2 ? g_inv : kd == 1 ? g_grey : g_tex)[mx_mat(m)]; if (kd == 0 && m != mx_mat(m)) id = mx_id(m);
+        for (u32 z = 0; z < NZ; z++) { u32 c = g_sh[z] & C_SET ? g_sh[z] & 0xFFFFFF : id ? 0xFFFFFF : z ? sval(z) : 0xB4AFA5, o = 0; if (id && mk_on(g_col[z], &g_mk[z])) c = 0xFFFFFF; for (int s = 0; s < 24; s += 8) o |= (u32)((float)(c >> s & 255) * (1 - pulse) + ((float)(q >> s & 255) * 0.7f + 76) * pulse) << s; Q.col[z] = c; Q.hcol[z] = o; }
         if (kd == 2 && id) { draw_run(k, e - k, 0, 0, 1); draw_run(k, e - k, id, 1, 1); steps += 2; } else { draw_run(k, e - k, id, 0, kd == 1 && id ? 1.3f : 1); steps++; }
         k = e;
     }
@@ -665,8 +725,8 @@ static void pointer_draw(u32 c) {
     be_tri(a - k, b - 2 * k, a - k, b + 21 * k, a + 16 * k, b + 15 * k, 0xFF000000u); be_tri(a + k, b + 2 * k, a + k, b + 17 * k, a + 12 * k, b + 13 * k, c);
 }
 // the colour field and the hue bar under it (w x 104 and 16): 1 while the button moves in them
-static int picker(float x, float y, float w) {
-    MuiRect sq = mui_r(x, y, w, 104), hu = mui_r(x, y + 112, w, 16);
+static int picker_h(float x, float y, float w, float h) {
+    MuiRect sq = mui_r(x, y, w, h), hu = mui_r(x, y + h + 8, w, 16);
     if (press(sq, "Pick a color. It is put on right away.")) g_drag = 1; if (press(hu, "Pick a color. It is put on right away.")) g_drag = 2;
     if (g_drag == 1 || g_drag == 2) { float u = (g_px - x) / w, v = (g_py - sq.y) / sq.h; u = u < 0 ? 0 : u > 1 ? 1 : u; v = v < 0 ? 0 : v > 1 ? 1 : v; if (g_drag == 1) { g_s = u; g_v = 1 - v; } else g_h = u > 0.999f ? 0.999f : u; }
     u32 full = im(hsv(g_h, 1, 1), 1), wh = 0xFFFFFFFFu, bk = 0xFF000000u; g_box(sq.x - 2, sq.y - 2, sq.w + 4, sq.h + 4, G_BLACK); g_box(hu.x - 2, hu.y - 2, hu.w + 4, hu.h + 4, G_BLACK);
@@ -677,6 +737,7 @@ static int picker(float x, float y, float w) {
     mui_edge(mui_r(hu.x + g_h * hu.w - 3, hu.y - 2, 6, hu.h + 4), wh, 0, 2);
     return g_drag == 1 || g_drag == 2;
 }
+static int picker(float x, float y, float w) { return picker_h(x, y, w, 104); }
 static void vw_reset(void); static void vw_turn(const MuiInput *in, float tx); static void vw_frame(MuiRect r, const char *title); static float g_vz, g_vh, g_vzw, g_vhw; static u32 g_coff;
 // the strip at the bottom of every page: what the buttons do, or for a moment what just happened
 typedef struct { int g, g2; const char *s; } Hint;
@@ -691,11 +752,13 @@ static void strip(const Hint *h, u32 n, const char *busy) {
 #include "netlook.h"
 #include "livecol.h"
 #include "viewer.h"
+#include "netstyle.h"
 static u32 g_ivtown;
 #include "itemview.h"
 #include "sugpage.h"
+#include "matchview.h"
 #include "transmog.h"
-static u32 other_sex(u32 pl, u32 slot) { return slot < 5 && (pl == g_lpl || pl == g_pvh || !g_lpl) ? g_flp[pl != g_lpl] >> slot & 1 : 0; }
+static u32 other_sex(u32 pl, u32 slot) { if (slot > 4) return 0; if (pl == g_lpl || pl == g_pvh || !g_lpl) return g_flp[pl != g_lpl] >> slot & 1; int i = rem_of(pl); return i < 0 ? 0 : g_rem[i].flp >> slot & 1; }
 #ifdef TIMING
 typedef unsigned long long u64; static u64 g_tl, g_ts[12]; static u32 g_tn; static void tk(int i) { u64 t = ((u64 (*)(void))(T + 0x83EC90u))(); if (i) g_ts[i] += t - g_tl; g_tl = t; }
 #define TK(i) tk(i)
@@ -717,7 +780,7 @@ static void draw_page(u32 pl) {
         if (on) { g_box(r.x, r.y, r.w, 2, G_KEY); g_box(r.x, r.y + r.h - 2, r.w, 2, G_KEY); }
     }
     if (g_state < 2 && !looks_busy()) page_piece(pl);
-    int at = -1;
+    int at = -1; u32 pxs = 0;
     if (g_state == 2) {
         float rx = fabs_(in->rx) > 0.15f ? in->rx : 0, ry = fabs_(in->ry) > 0.15f ? in->ry : 0;
         float zw = g_zoom;
@@ -731,18 +794,22 @@ static void draw_page(u32 pl) {
         // placing and sorting everything, and finding what is under the pointer, only when something moved: a detailed piece has 50,000 triangles
         static float lv[5]; static u32 lgen, lat; static float lpx, lpy; static int lpick; float nv[5] = {g_yaw, g_pitch, MX(vx + ox), MY(vy + oy), MS(268) * g_zoom / M.r}; int moved = lgen != g_gen;
         TK(1);
-        static u32 lz, lfine; { scan(-1); u32 h = Q.sum; for (u32 i = 0; i < NZ; i++) { Q.kind[i] = (u8)zkind(g_sh[i]); h = h * 31 + Q.kind[i]; } if (h != lz) { lz = h; moved = 1; } }   // (the layers go by the zones' pictures)
+        static u32 lz, lfine; { u32 mh = mx_frame(pl); scan(-1); mx_patch(1); u32 h = Q.sum * 31 + mh; for (u32 i = 0; i < NZ; i++) { Q.kind[i] = !g_flat && mk_on(g_col[i], &g_mk[i]) ? 0 : (u8)zkind(g_sh[i]); h = h * 31 + Q.kind[i]; } if (h != lz) { lz = h; moved = 1; } }   // (the layers go by the zones' pictures)
         for (int i = 0; i < 5; i++) if (fabs_(nv[i] - lv[i]) > (i < 2 ? 0.0005f : i < 4 ? 0.2f : 0.0f)) moved = 1;
         static u32 lsee; if (moved && lsee != g_gen) { lsee = g_gen; g_logsee = 1; }
         if (moved) { for (int i = 0; i < 5; i++) lv[i] = nv[i]; lgen = g_gen; lfine = 0; view_new(nv, view, 0); lat = 0; }
         else if (!lfine) { lfine = 1; view_new(nv, view, 1); }   // at rest: once more, finer
-        if (hot(view) && !g_drag) { if (!lat || lpx != g_px || lpy != g_py) { Q.px = MX(g_px); Q.py = MY(g_py); Q.pr = MS(9); vc_run(VC_HIT); lpick = Q.hit; lpx = g_px; lpy = g_py; lat = 1; } at = lpick; if (at >= 0) scan(at); }
+        u32 px = 0; if (hot(view) && !g_drag) { if (!lat || lpx != g_px || lpy != g_py) { Q.px = MX(g_px); Q.py = MY(g_py); Q.pr = MS(9); vc_run(VC_HIT); lpick = Q.hit; lpx = g_px; lpy = g_py; lat = 1; } at = lpick; if (at >= 0) scan(at); }
+        if (g_pick && at >= 0) {
+            px = mx_pixel(at, MX(g_px), MY(g_py)); at = -1;
+            if (g_click) { if (px > 1) { act_begin(); MKey *k = &g_mk[g_zone]; k->key = (k->key & 0xFF000000u) | (px & 0xFFFFFF) | K_ON | K_HAS; if (!k->lim) k->lim = KLIM; g_col[g_zone] = cval(g_zone) | C_SET | C_KEEP; g_pick = 0; g_colw = 1; g_msg = "Picked. The sliders say how close a color must be to match."; } else g_msg = px ? "This part has no picture to pick from." : "Still reading the pictures. Try again in a moment."; }
+        }
         if (at >= 0 && g_holdb && (g_click || (g_stroke && g_tool == TOOL_TRI))) {
             if (g_click) { act_begin(); g_stroke = 1; g_put = full_tool((u32)at) ? 0 : g_zone; }   // all of it in this zone already: off again
             u32 n = mesh_apply(g_tool, own_t(at), g_put); if (g_mirror) { int m = mesh_mirror(own_t(at)); if (m >= 0) n += mesh_apply(g_tool, (u32)m, g_put); }
             if (n) { g_msg = ""; if (g_put && !g_col[g_put]) g_col[g_put] = cval(g_put) | C_SET | C_KEEP; else if (g_put && !(g_col[g_put] & C_SET)) g_msg = "Added to the zone. Its color is off: Apply color shows it."; changed(); }
         }
-        TK(2); tex_frame(pl); TK(3); mui_clip_push(view); draw_mesh(at); mui_clip_pop(); TK(4);
+        TK(2); tex_frame(pl); TK(3); mui_clip_push(view); draw_mesh(at); mui_clip_pop(); mx_patch(0); TK(4); pxs = px;
     } else mui_text(vx, vy - 10, 17, 0xFFFFFFFFu, MUI_CENTRE, g_state == 1 ? "Reading the piece..." : g_why);
     // the tools
     static const char *const TN[2] = {"Island", "Triangle"}, *const TH[2] = {"Paints a whole connected part of the piece.", "Paints one triangle. Hold the button and move to paint more."};
@@ -765,21 +832,33 @@ static void draw_page(u32 pl) {
     }
     if (press(mui_r(x, y, 31, 27), "The zone before.")) pick_zone(g_zone ? g_zone - 1 : NZ - 1); if (press(mui_r(x + w - 31, y, 31, 27), "The next zone.")) pick_zone((g_zone + 1) % NZ);
     key(x, y + 2, 22, MUI_BTN_L1); key(x + w - key_w(22, MUI_BTN_R1), y + 2, 22, MUI_BTN_R1);
-    TK(6); y = g_head(X, 256, W, g_zone ? "Color of this zone" : "Color of the unpainted rest");
-    int up = (g_pz[g_zone] & 0x80) != 0;
+    MKey *mk = &g_mk[g_zone]; int mo = MO && (mk->key & K_ON); if (!mo) g_side = g_pick = 0;
+    TK(6); y = g_head(X, 256, W, mo ? g_side ? "Color of the other pixels" : "Color of the matched pixels" : g_zone ? "Color of this zone" : "Color of the unpainted rest");
+    int up = !g_side && (g_pz[g_zone] & 0x80) != 0;
     if (row(mui_r(X, y - 6, W, 30), "Use pigment", up, "On: a pigment from your list. Off: one plain color.") && g_state == 2) {
+        if (g_side) g_msg = "Only the matched pixels can use a pigment."; else {
         act_begin(); g_pz[g_zone] ^= 0x80; up ^= 1; g_col[g_zone] = cval(g_zone) | C_KEEP | (up ? C_SET : 0);
         if (up && !pig_on(g_pz[g_zone])) { g_pz[g_zone] = 0x80; for (u32 i = 0; i < NPIG; i++) if (g_pig[i].n) { g_pz[g_zone] = (u8)(0x81 + i); break; } }
-        g_colw = 1;
+        g_colw = 1; }
     }
     y += 30;
     if (up) { int r = pig_pick(x, y, w, g_pz[g_zone]); if (r < 0) { apply_now(); tex_drop(); pig_open(1); return; } if (r && g_state == 2) { act_begin(); g_pz[g_zone] = (u8)(0x80 + r); g_col[g_zone] = cval(g_zone) | C_SET | C_KEEP; g_colw = 1; } }
-    else if (picker(x, y, w) && g_state == 2) { if (g_click) act_begin(); g_col[g_zone] = hsv(g_h, g_s, g_v) | C_SET | C_KEEP | (cval(g_zone) & (C_WHITE | C_INV | C_GLOW)); g_colw = 1; }
-    TK(7); y += 136; u32 cc = cval(g_zone);
-    if (row(mui_r(X, y, H2, 30), "Apply color", (g_col[g_zone] & C_SET) != 0, "Puts this zone's color on the piece, or shows the game's own. The color is kept.") && g_state == 2) { act_begin(); g_col[g_zone] = (cc | C_KEEP) ^ C_SET; g_colw = 1; }
+    else if (picker_h(x, y, w, 92) && g_state == 2) {
+        if (g_click) act_begin(); u32 c = hsv(g_h, g_s, g_v) | C_SET | C_KEEP; g_colw = 1;
+        if (g_side) mk->rest = c | (rval(mk) & C_WHITE); else g_col[g_zone] = c | (cval(g_zone) & (C_WHITE | C_INV | C_GLOW));
+    }
+    TK(7); y += 124; u32 cc = cval(g_zone), rc = rval(mk);
+    if (g_side) { if (row(mui_r(X, y, H2, 30), "Apply color", (rc & C_SET) != 0, "On: the other pixels get this color too. Off: they stay as the game has them.") && g_state == 2) { act_begin(); mk->rest = (rc | C_KEEP) ^ C_SET; g_colw = 1; } }
+    else if (row(mui_r(X, y, H2, 30), "Apply color", (g_col[g_zone] & C_SET) != 0, "Puts this zone's color on the piece, or shows the game's own. The color is kept.") && g_state == 2) { act_begin(); g_col[g_zone] = (cc | C_KEEP) ^ C_SET; g_colw = 1; }
     static const char *const GN[4] = {"Off", "Soft", "Medium", "Strong"}; u32 gl = GLOW(cc);
     if (!WO) { row_off(mui_r(X + 213, y, H2, 30), "Glow"); row_off(mui_r(X, y + 30, H2, 30), "Whiteout"); row_off(mui_r(X + 213, y + 30, H2, 30), "Invert"); }
-    else {
+    else if (mo) {
+    if (row_v(mui_r(X + 213, y, H2, 30), "Color for", g_side ? "The rest" : "Matched", "Which pixels of the zone the color above is for.")) { g_side ^= 1; to_hsv(g_side ? rc : cc); }
+    if (row(mui_r(X, y + 30, H2, 30), "Whiteout", !g_side || (rc & C_WHITE), "For the rest. On: a clean color. Off: the color tints what is there.") && g_state == 2) {
+        if (!g_side) g_msg = "Matched pixels always get a clean color."; else { act_begin(); mk->rest = (rc | C_KEEP) ^ C_WHITE; g_colw = 1; }
+    }
+    if (row(mui_r(X + 213, y + 30, H2, 30), "Swap", (mk->key & K_SWAP) != 0, "Colors everything that does not match instead.") && g_state == 2) { act_begin(); mk->key ^= K_SWAP; g_colw = 1; }
+    } else {
     if (row_v(mui_r(X + 213, y, H2, 30), "Glow", GN[g_zone ? gl : 0], g_zone ? "Light in this zone's color on top of it. Works with a pigment and with Apply color off." : "Only a painted zone can glow.") && g_state == 2) {
         if (!g_zone) g_msg = "Only a painted zone can glow. Paint a zone first.";
         else { act_begin(); u32 q = (gl + 1) & 3; g_col[g_zone] = ((cc | C_KEEP) & ~C_GLOW) | q << 28; g_colw = 1; if (!q || !gl) changed(); }
@@ -789,16 +868,34 @@ static void draw_page(u32 pl) {
     int iv = (cc & C_WHITE) && (cc & C_INV);
     if (row(mui_r(X + 213, y + 30, H2, 30), "Invert", iv, "Whiteout with light and dark swapped.") && g_state == 2) { act_begin(); g_col[g_zone] = iv ? cc & ~C_INV : cc | C_KEEP | C_INV | C_WHITE; g_colw = 1; }
     }
-    y = g_head(X, y + 66, W, "View");
-    if (row_k(mui_r(X, y - 6, H2, 30), "Colors only", (int)g_flat, MUI_BTN_PLUS, "Hides the textures so every zone stands out.")) g_flat ^= 1;
-    if (row_k(mui_r(X + 213, y - 6, H2, 30), "Lock view", (int)g_lockv, MUI_BTN_MINUS, "Zoomed in, the piece stays still while the pointer moves.")) lock_view();
-    if (row_v(mui_r(X, y + 24, W, 30), "Armor", g_view == 2 ? "Target set" : "On", "The target set from the Transmog page can be painted too.")) { apply_now(); tex_drop(); g_view = g_view == 2 ? 0 : 2; looks_changed(); g_state = 0; g_msg = ""; }
-    if (button_k(mui_r(x, y + 60, w, 30), "Close", MUI_BTN_CANCEL, "Leaves the painter. Everything is kept.")) { page_close(); return; }
+    if (!MO) row_off(mui_r(X, y + 60, W, 30), "Match color");
+    else if (row(mui_r(X, y + 60, mo ? H2 : W, 30), "Match color", mo, mo ? "Colors only the pixels close to the picked color." : "Colors only the pixels close to a color you pick on the piece, inside this zone.") && g_state == 2) {
+        cc = cval(g_zone); act_begin(); mk->key ^= K_ON; g_side = g_pick = 0; to_hsv(cc); g_colw = 1;
+        if (mk->key & K_ON) { if (GLOW(cc) && g_zone) changed(); g_col[g_zone] = (cc & ~(C_GLOW | C_INV)) | C_KEEP | C_SET; if (!mk->lim) mk->lim = KLIM; if (!(mk->key & K_HAS)) { g_pick = 1; g_msg = "Now pick a color on the piece."; } }
+    }
+    if (mo) {
+        if (button(mui_r(X + 217, y + 62, H2 - 8, 26), g_pick ? "Click the piece..." : "Pick color", (int)g_pick, "Then press on the color to change, on the piece.") && g_state == 2) g_pick ^= 1;
+        g_box(X + 217, y + 62, 26, 26, G_BLACK); if (mk->key & K_HAS) g_box(X + 219, y + 64, 22, 22, im(mk->key, 1));
+        int a = reach(mui_r(X, y + 90, H2, 30), 4, "Color reach", mk->lim & 127, "How far a pixel's hue may be from the picked color."), b = reach(mui_r(X + 213, y + 90, H2, 30), 5, "Light reach", mk->lim >> 8 & 127, "How much lighter or darker than the picked color a pixel may be.");
+        if (g_state == 2 && (g_drag == 4 || g_drag == 5) && g_click) act_begin();
+        if (g_state == 2 && ((u32)a != (mk->lim & 127) || (u32)b != (mk->lim >> 8 & 127))) { mk->lim = (mk->lim & ~0x7F7Fu) | (u32)a | (u32)b << 8; g_colw = 1; }
+    } else y = g_head(X, y + 96, W, "View") - 130;
+    y += 124;
+    if (row_k(mui_r(X, y, H2, 30), "Colors only", (int)g_flat, MUI_BTN_PLUS, "Hides the textures so every zone stands out.")) g_flat ^= 1;
+    if (row_k(mui_r(X + 213, y, H2, 30), "Lock view", (int)g_lockv, MUI_BTN_MINUS, "Zoomed in, the piece stays still while the pointer moves.")) lock_view();
+    if (row_v(mui_r(X, y + 30, W, 30), "Armor", g_view == 2 ? "Target set" : "On", "The target set from the Transmog page can be painted too.")) { apply_now(); tex_drop(); g_view = g_view == 2 ? 0 : 2; looks_changed(); g_state = 0; g_msg = ""; }
+    if (button_k(mui_r(x, y + 66, w, 30), "Close", MUI_BTN_CANCEL, "Leaves the painter. Everything is kept.")) { page_close(); return; }
     if (g_colw && (!g_drag || ((u32)(g_t * 20) & 1))) { g_colw = 0; if (g_state == 2 && !g_dirty && !store(0)) g_msg = "The color could not be kept."; else if (g_dirty) g_colw = 1; }
+#ifdef ZP_TEST   // left on the d-pad: the next look of the list on the hunter; right: the view with the cut-out rule of 0.26 or with ours
+    { static u32 k, wl, wr; if (in->dx > 0 && !wr) { g_told ^= 1; tex_drop(); forge_log(1, "[zonepaint] TEST old rule %u", g_told); }
+      if (in->dx < 0 && !wl && g_cs3 >= 0) { u32 i = k++ % (sizeof TL / sizeof *TL), id = 0; for (u32 q = 1; q < 4096 && !id; q++) { u32 o = gear(TL[i].p + 1u, q); if (o && vc_(o, 0x30) == TL[i].m) id = q; }
+        forge_log(1, "[zonepaint] TEST look %u: %s %u, sex %u, gear %u", i, PF[TL[i].p], TL[i].m, TL[i].sex, id); if (id) { apply_now(); tex_drop(); Look *l = &g_ch3[g_cs3].a[0][TL[i].p]; l->id = (u16)id; l->sex = TL[i].sex; l->on = 1; l->nh = nhash(gear_name(TL[i].p, id)); g_lsave = 60; looks_changed(); go_slot(P2S[TL[i].p]); g_state = 0; } }
+      wl = in->dx < 0; wr = in->dx > 0; }
+#endif
 #ifdef ZP_TEST   // test builds only (NODROP=1: textures held on purpose while the game frees them): up on the d-pad puts the next weapon class into the hunter's hands (its model alone, not the item)
     // down: 120 loads in a row with the weapon on show, every third one a change of class
     { static u32 k, at, auto_n, seen; static const u8 CL[14] = {7, 2, 3, 4, 6, 0, 8, 9, 10, 11, 12, 13, 14, 1}, MD[14] = {ZP_MODEL, 3, 3, 4, 3, 3, 5, 3, 4, 3, 3, 3, 4, 3};
-      u32 go = in->dy < 0; if (in->dy > 0 && !auto_n) { auto_n = 120; seen = 0; }
+      u32 go = in->dy < 0; static u32 wd; if (in->dy > 0 && !wd) { g_topen ^= 4; forge_log(1, "[zonepaint] TEST sticks open %u", g_topen); } wd = in->dy > 0;
       if (auto_n && !g_step && !at) { if (g_state != 2) { seen = 0; if (g_slot != 7) go_slot(7); } else if (++seen > 12) { seen = 0; auto_n--; if (auto_n % 3 == 0) go = 1; else { tex_drop(); reload(7); } if (auto_n % 20 == 0) forge_log(1, "[zonepaint] TEST %u loads left", auto_n); } }
       if (go && !g_step && !at) { go_slot(0); if (!NODROP) tex_drop(); at = WAIT + 1; }
       if (at && !--at && ok(U32(pl, 0x13C4))) { u32 i = k++ % 14; U8(U32(pl, 0x13C4), 0x4D4) = CL[i]; u32 (*rq)(u32, u32, u32) = (u32 (*)(u32, u32, u32))(T + OFF_REQ); u32 a = rq(pl, 7, MD[i]), b = rq(pl, 8, MD[i]); forge_log(1, "[zonepaint] TEST class %u model %u: %u %u", CL[i], MD[i], a, b); } }
@@ -811,10 +908,11 @@ static void draw_page(u32 pl) {
     if (in->pressed[MUI_BTN_L1]) pick_zone(g_zone ? g_zone - 1 : NZ - 1); if (in->pressed[MUI_BTN_R1]) pick_zone((g_zone + 1) % NZ);
     if (g_held && !g_step) { g_held = 0; if (g_state == 2) g_msg = "Kept. Someone else here uses the same model, so it shows after the next loading screen."; }
     TK(8);
-    Hint hk[6] = {{MUI_GLYPH_LSTICK, -1, "Pointer"}, {MUI_BTN_CONFIRM, -1, at >= 0 && (g_stroke ? !g_put : !g_zone || full_tool((u32)at)) ? "Unpaint" : "Paint"}, {MUI_GLYPH_RSTICK, -1, "Turn"}, {MUI_BTN_L2, MUI_BTN_R2, "Zoom"}, {MUI_BTN_R3, -1, "Reset view"}, {MUI_BTN_L1, MUI_BTN_R1, "Zone"}}; strip(hk, 6, g_step || g_dirty ? "Putting it on..." : 0);
+    Hint hk[6] = {{MUI_GLYPH_LSTICK, -1, "Pointer"}, {MUI_BTN_CONFIRM, -1, g_pick ? "Pick this color" : at >= 0 && (g_stroke ? !g_put : !g_zone || full_tool((u32)at)) ? "Unpaint" : "Paint"}, {MUI_GLYPH_RSTICK, -1, "Turn"}, {MUI_BTN_L2, MUI_BTN_R2, "Zoom"}, {MUI_BTN_R3, -1, "Reset view"}, {MUI_BTN_L1, MUI_BTN_R1, "Zone"}}; strip(hk, 6, g_step || g_dirty ? "Putting it on..." : 0);
+    if (g_pick && pxs > 1) { g_box(g_px + 18, g_py + 14, 44, 44, G_BLACK); g_box(g_px + 20, g_py + 16, 40, 40, im(pxs, 1)); }
     pointer_draw(g_zone ? im(sval(g_zone), 1) : 0xFFFFFFFFu);
     if (g_dirty && !g_holdb && (g_apply -= g_dt) <= 0) apply_now();
-    if (in->pressed[MUI_BTN_CANCEL]) page_close();
+    if (in->pressed[MUI_BTN_CANCEL]) { if (g_pick) { g_pick = 0; g_msg = ""; } else page_close(); }
 }
 // A town character of another mod can open the page (hubnpc.nro, when it is there): op 1 opens it, op 0 asks whether it is up.
 extern void hubnpc_action(const char *name, int (*fn)(int op)) __attribute__((weak));
@@ -835,7 +933,7 @@ EXPORT void forge_onImGuiFreeRender(void) {
     if (forge_graphics_isMenuOpen() || !g_loaded) return;
     u32 pl = hunter();
 #ifdef ZP_TEST
-    { static u32 k; static const u8 Q_[4] = {4, 1, 3, 2}; if (!g_open && tog && pl && ZP_OPEN != 0) g_ask = Q_[k++ & 3]; }
+    { static u32 k; static const u8 Q_[4] = {4, 1, 3, 2}; if (!g_open && tog && pl && ZP_OPEN != 0) g_ask = Q_[k++ & 3]; if (!g_open && tog && pl && g_topen) g_ask = g_topen; }
 #endif
     if (!g_open && !g_ask && g_smback) { g_smback = 0; if (pl) { g_ask = 5; g_smpage = 1; } }   // (back to his list)
     if (!g_open) { if ((tog || g_ask) && pl) { if (g_ask == 2) pig_open(0); else if (g_ask == 4) tm_open(pl); else if (g_ask == 3) cust_open(pl); else if (g_ask == 5) g_open = 5; else { g_open = 1; g_state = 0; } g_msg = ""; g_view = 0; mui_set_theme(&GAME_THEME); font_open(); mui_open(); } g_ask = 0; return; }
@@ -858,7 +956,7 @@ EXPORT void forge_onUpdate(float dt) {
 #ifdef ZP_TEST
     net_test();
 #endif
-    u32 pl = hunter(), pv = menu_hunter(); body_all(pl, pv); looks_step(pl); net_step(pl); vw_step(pl); live_step(pl); if (g_open == 4 && pl) tm_step(pl); if (pl && pl == g_cpl) { cust_step(pl); } for (u32 i = 0; i < 9; i++) if (paints(i)) { if (pl) colour(pl, i, 0); if (pv) colour(pv, i, 9); } if ((g_unpig & 1) && pl && parts_free(pl)) { g_unpig &= ~1u; GF(0x289AE0u, pl); } if ((g_unpig & 2) && pv && ok(U32(pv, 0x13C4)) && parts_free(pv)) { g_unpig &= ~2u; GF(0x289AE0u, pv); }   // (the game's own paint does not run every frame everywhere)
+    u32 pl = hunter(), pv = menu_hunter(); body_all(pl, pv); looks_step(pl); net_step(pl); style_step(pl); vw_step(pl); live_step(pl); if (g_open == 4 && pl) tm_step(pl); if (pl && pl == g_cpl) { cust_step(pl); } for (u32 i = 0; i < 9; i++) if (paints(i)) { if (pl) colour(pl, i, 0, 0); if (pv) colour(pv, i, 9, 0); for (u32 r = 2; pl && r < 6; r++) { u32 o = row_pl(r); if (o) colour_other(o, i); } } for (u32 r = 0; g_unpig && r < 6; r++) if (g_unpig >> r & 1) { u32 o = row_pl(r); if (!o) g_unpig &= ~(1u << r); else if (ok(U32(o, 0x13C4)) && parts_free(o)) { g_unpig &= ~(1u << r); GF(0x289AE0u, o); } }   // (the game's own paint does not run every frame everywhere)
     if (g_save && !--g_save && !save()) g_save = 120;
     if (g_livesave && !--g_livesave && !save_live()) g_livesave = 120;
     if (g_psave && !--g_psave && !save_pig()) g_psave = 120;

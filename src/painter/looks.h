@@ -41,23 +41,25 @@ static void *g_o_dcol, *g_o_put; static volatile u32 g_real, g_pcsp, g_pcpart, g
 static int under(u32 sp, u32 n) { volatile u32 here = 0; u32 d = sp - (u32)&here; (void)here; return sp && d < n; }
 u32 dcol_hook(u32 out, u32 in_, u32 i, u32 d) { volatile u32 here = 0; u32 was = g_real; g_real = (u32)&here; u32 r = ((u32 (*)(u32, u32, u32, u32))g_o_dcol)(out, in_, i, d); g_real = was; return r; }
 // The surfaces colour() holds at white (whiteout: the picked color alone, no armor pigment under it), as the places of their 0x16D values.
-static u32 held(u32 part, u32 *o) {
-    u32 n = 0; for (u32 w = 0; w < 2; w++) { u32 pl = w ? menu_hunter() : hunter(); if (pl) for (u32 s = 0; s < 5; s++) if (U32(pl, PARTS + 4 * s) == part && U32(part, PART_BUSY) <= 1) for (u32 i = 0; i < 64; i++) if (g_ovra[9 * w + s][i >> 5] >> (i & 31) & 1) { u32 m = mat_at(part, i), v = m ? param(m, 0x16D) : 0; if (v && n < 64) o[n++] = v; } }
+static u32 held(u32 part, u32 *o, u32 *q) {   // q: where a matching one (match.h) has its own words, 0 the others: slot * 64 + material + 1
+    u32 n = 0; for (u32 w = 0; w < 6; w++) { u32 any = 0; for (u32 s = 0; s < 5; s++) { any |= g_ovra[9 * w + s][0] | g_ovra[9 * w + s][1]; for (u32 i = 0; !any && i < 64; i++) any |= g_packa[9 * w + s][i][0]; } u32 pl = any ? row_pl(w) : 0; if (pl) for (u32 s = 0; s < 5; s++) if (U32(pl, PARTS + 4 * s) == part && U32(part, PART_BUSY) <= 1) for (u32 i = 0; i < 64; i++) if ((g_ovra[9 * w + s][i >> 5] >> (i & 31) & 1) || g_packa[9 * w + s][i][0]) { u32 m = mat_at(part, i), v = m ? param(m, 0x16D) : 0; if (v && n < 64) { q[n] = g_packa[9 * w + s][i][0] ? (9 * w + s) * 64 + i + 1 : 0; o[n++] = v; } } }
     return n;
 }
-static void unpig(const u32 *v, u32 n) { for (u32 i = 0; i < n; i++) for (u32 k = 1; k < 4; k++) F32(v[i], 4 * k) = 1.0f; }
+static void unpig(const u32 *v, const u32 *q, u32 n) {
+    for (u32 i = 0; i < n; i++) if (q[i]) { u32 s = (q[i] - 1) / 64, m = (q[i] - 1) % 64; if (F32(v[i], 4) <= 1.0f) for (u32 k = 0; k < 3; k++) g_capa[s][m][k] = F32(v[i], 4 + 4 * k); for (u32 k = 0; k < 4; k++) U32(v[i], 4 * k) = g_packa[s][m][k]; } else for (u32 k = 1; k < 4; k++) F32(v[i], 4 * k) = 1.0f;
+}
 static void *g_o_pupd;
 static int sm_orphan(u32 w);
 void pupd_hook(u32 part) {   // uPlParts' own update, every frame: here the game puts a pulsing pigment (from the EX deviants) on anew, with a light of its own (+0xC0)
     if (sm_orphan(part)) return;
-    u32 v[64], n = ok(part) ? held(part, v) : 0; float was[64][3];
+    u32 v[64], q[64], n = ok(part) ? held(part, v, q) : 0; float was[64][3];
     for (u32 i = 0; i < n; i++) for (u32 k = 0; k < 3; k++) { was[i][k] = F32(v[i], 0xC0 + 4 * k); F32(v[i], 0xC0 + 4 * k) = -1.0f; }
     ((void (*)(u32))g_o_pupd)(part);
     for (u32 i = 0; i < n; i++) for (u32 k = 0; k < 3; k++) F32(v[i], 0xC0 + 4 * k) = F32(v[i], 0xC0 + 4 * k) == -1.0f ? was[i][k] : 0.0f;   // (untouched: the surface's own light stays)
-    unpig(v, n);
+    unpig(v, q, n);
 }
 u32 put_hook(u32 part, u32 rgba, u32 kind, u32 d) {
-    u32 c = g_pccol; if (kind == 3 && part == g_pcpart && under(g_pcsp, 0x400)) rgba = (u32)&c; u32 r = ((u32 (*)(u32, u32, u32, u32))g_o_put)(part, rgba, kind, d); if (kind == 3 && ok(part)) { u32 v[64]; unpig(v, held(part, v)); }
+    u32 c = g_pccol; if (kind == 3 && part == g_pcpart && under(g_pcsp, 0x400)) rgba = (u32)&c; u32 r = ((u32 (*)(u32, u32, u32, u32))g_o_put)(part, rgba, kind, d); if (kind == 3 && ok(part)) { u32 v[64], q[64], n = held(part, v, q); unpig(v, q, n); }
     return r;
 }
 static void paint_look(u32 pl, u32 s, void *orig) {

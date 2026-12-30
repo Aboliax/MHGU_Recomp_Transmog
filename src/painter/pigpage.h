@@ -26,15 +26,15 @@ static int pig_pick(float x, float y, float w, u32 pz) {
     if (!n) mui_text(x + w * 0.5f, y + 40, 15, 0xFFFFFFFFu, MUI_CENTRE, "No pigments yet.");
     for (u32 i = 0, k = 0; i < NPIG; i++) {
         if (!g_pig[i].n) continue; u32 at = k++; if (at / 8 != pg) continue; at &= 7;
-        MuiRect r = mui_r(x + (float)(at & 1) * (w * 0.5f), y + 26 * (float)(at >> 1), w * 0.5f - 2, 24); int h = hot(r);
+        MuiRect r = mui_r(x + (float)(at & 1) * (w * 0.5f), y + 25 * (float)(at >> 1), w * 0.5f - 2, 24); int h = hot(r);
         g_box(r.x, r.y, r.w, r.h, h ? G_GOLD : sel == i + 1 ? G_HEAD : GC(24, 13, 12, 255)); g_box(r.x + 3, r.y + 3, 24, 18, G_BLACK); g_box(r.x + 5, r.y + 5, 20, 14, im(pig_see(&g_pig[i]), 1));
         mui_text_fit(r.x + 33, r.y + 4, 14, sel == i + 1 && !h ? G_TITLE : 0xFFFFFFFFu, r.w - 38, g_pig[i].name);
         if (press(r, "Uses this pigment here.")) got_ = (int)i + 1;
     }
     char t[12], *o = mui_itoa(t, (int)pg + 1); while (*o) o++; *o++ = ' '; *o++ = '/'; *o++ = ' '; mui_itoa(o, (int)pages);
-    if (button(mui_r(x, y + 106, 40, 24), "<", 0, "The pigments before.")) pg = pg ? pg - 1 : pages - 1; mui_text(x + 72, y + 110, 14, 0xFFFFFFFFu, MUI_CENTRE, t);
-    if (button(mui_r(x + 104, y + 106, 40, 24), ">", 0, "The next pigments.")) pg = (pg + 1) % pages;
-    return button(mui_r(x + 178, y + 106, w - 178, 24), "Edit pigments", 0, "Opens the list of pigments. Closing it brings you back here.") ? -1 : got_;
+    if (button(mui_r(x, y + 100, 40, 22), "<", 0, "The pigments before.")) pg = pg ? pg - 1 : pages - 1; mui_text(x + 72, y + 103, 14, 0xFFFFFFFFu, MUI_CENTRE, t);
+    if (button(mui_r(x + 104, y + 100, 40, 22), ">", 0, "The next pigments.")) pg = (pg + 1) % pages;
+    return button(mui_r(x + 178, y + 100, w - 178, 22), "Edit pigments", 0, "Opens the list of pigments. Closing it brings you back here.") ? -1 : got_;
 }
 // typing a name: a keyboard to point at, or a real one
 static int name_key(MuiRect r, const char *s, int g, const char *help) { return g_kb ? button(r, s, 0, help) : button_k(r, s, g, help); }   // (on a keyboard the letters type)

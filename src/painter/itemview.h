@@ -4,9 +4,11 @@
 // is seen of each piece is kept apart (Snap) and drawn from there.
 #include "inflate.h"
 #define IVT 12000u
+#define IVC 3u   // cut copies of pictures for each viewer (matchview.h)
 typedef struct { CV v[IVT]; CT t[IVT]; float x[IVT], y[IVT], l[IVT]; u16 ord[IVT], ok[IVT]; u8 zn[IVT]; } Snap;
-typedef struct { u32 want, last, still, cur, st, h, t, old, oldm, oldt, mrl, dye, off, cs, sz, n; float ms, mx; MuiRect r; char path[64], mod[72], nm[32]; const char *title; unsigned long long tex[64], inv[64]; u32 texp[64], nmat; char mn[64][32]; } Iv;   // st: 1 loading, 2 loaded, 4 ready, 5 cannot
+typedef struct { u32 want, last, still, cur, st, h, t, old, oldm, oldt, mrl, dye, off, cs, sz, n; float ms, mx; MuiRect r; char path[64], mod[72], nm[32]; const char *title; unsigned long long tex[64], inv[64]; u32 texp[64], nmat, wait, ck[IVC], cd[IVC], po[8], pc[8], ps[8]; u8 pic[64]; char mn[64][32]; } Iv;   // st: 1 loading, 2 loaded, 4 ready, 5 cannot
 static Iv g_iv[2]; static Snap g_sn[2]; static u8 g_ivdir[80 * 24];
+static void iv_pics(Iv *o); static u32 iv_cut(Iv *o, u32 m, u32 ref); static void iv_read(void);
 static char *cat_(char *o, const char *s) { while (*s) *o++ = *s++; *o = 0; return o; }
 static char *num3(char *o, u32 m) { if (m > 999) *o++ = (char)('0' + m / 1000); *o++ = (char)('0' + m / 100 % 10); *o++ = (char)('0' + m / 10 % 10); *o++ = (char)('0' + m % 10); *o = 0; return o; }
 static int file_at(const char *path, u32 off, void *b, u32 n) { u32 f; if (_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci(&f, path, 1)) return 0; u32 e = _ZN2nn2fs8ReadFileENS0_10FileHandleExPvj(f, off, b, n); _ZN2nn2fs9CloseFileENS0_10FileHandleE(f); return !e; }
@@ -46,7 +48,7 @@ static int iv_model(Iv *o, Snap *s) {   // the painter's room gets the model, th
         for (int j = 0; j < 3; j++) { u32 x = a->v[j]; if (to[x] == 0xFFFF) { memcpy(&s->v[vn], &V[x], sizeof(CV)); s->x[vn] = Sx[x]; s->y[vn] = Sy[x]; s->l[vn] = Sl[x]; to[x] = (u16)vn++; } b->v[j] = to[x]; }
         s->ord[tn] = (u16)tn; s->ok[tn] = Ok[Ord[k]]; s->zn[tn++] = 0;
     }
-    o->n = tn; o->nmat = M.nmat < 64 ? M.nmat : 64; for (u32 i = 0; i < o->nmat; i++) { u32 k = 0; for (; k < 31 && M.mname[i][k]; k++) o->mn[i][k] = M.mname[i][k]; o->mn[i][k] = 0; } return 1;
+    o->n = tn; o->nmat = M.nmat < 64 ? M.nmat : 64; for (u32 i = 0; i < o->nmat; i++) { u32 k = 0; for (; k < 31 && M.mname[i][k]; k++) o->mn[i][k] = M.mname[i][k]; o->mn[i][k] = 0; } iv_pics(o); return 1;
 }
 static void iv_one(Iv *o, Snap *s, u32 pl, u32 cl) {
     if (o->old) { iv_old(o); return; } if (o->want != o->last) { o->last = o->want; o->still = 0; } else o->still++;
@@ -67,15 +69,17 @@ static void iv_one(Iv *o, Snap *s, u32 pl, u32 cl) {
     if (o->st == 2) { if (!o->mrl) o->mrl = res_find(jam(o->mod), 0x2749C8A8u);
         if (!ok(o->mrl) && ++o->t < 30) return; o->ms = MS(1); o->mx = MX(0); if (!iv_model(o, s)) { forge_log(2, "[zonepaint] %s cannot be shown", o->nm); o->st = 5; return; } o->st = 4; }
 }
-static void iv_step(u32 pl, u32 cl) { for (u32 i = 0; i < 2; i++) iv_one(&g_iv[i], &g_sn[i], pl, cl); }   // once a frame while the page is up
+static void iv_step(u32 pl, u32 cl) { for (u32 i = 0; i < 2; i++) iv_one(&g_iv[i], &g_sn[i], pl, cl); iv_read(); }   // once a frame while the page is up
 static void iv_draw(u32 i, MuiRect r, const char *what) {
     Iv *o = &g_iv[i]; Snap *s = &g_sn[i]; if (o->r.w != r.w) { if (o->st == 4) iv_drop(o); o->r = r; } o->r = r; int weap = (o->cur >> 20 & 7) == 5;
     g_box(r.x, r.y, r.w, r.h, G_LINE); g_box(r.x + 3, r.y + 3, r.w - 6, r.h - 6, G_BODY); if (o->want && o->title) mui_text_fit(r.x + 10, r.y + 8, 13, o->want ? G_TITLE : g_mui_th->text_dim, r.w - 20, o->title); if (what) mui_text(r.x + 10, r.y + r.h - 22, 13, g_mui_th->text_dim, MUI_LEFT, what);
     if (!o->want) return; if (o->st < 4 || o->cur != o->want) { mui_text(r.x + r.w * 0.5f, r.y + r.h * 0.5f, 14, g_mui_th->text_dim, MUI_CENTRE, "..."); return; } if (o->st == 5) { mui_text(r.x + r.w * 0.5f, r.y + r.h * 0.5f, 14, g_mui_th->text_dim, MUI_CENTRE, "No picture"); return; }
     u32 mr = o->mrl, d = ok(mr) ? U32(mr, 0x64) : 0, ar = ok(mr) ? U32(mr, 0x68) : 0, nm = ok(d) ? U32(d, 8) : 0, tb = ok(d) ? U32(d, 0x18) : 0;
+    u32 wait = o->wait; o->wait = 0;
     for (u32 k = 0; k < o->nmat && nm < 128 && ok(tb) && ok(ar); k++) {
-        if (o->texp[k]) continue; u32 h = jam(o->mn[k]), m = 0, cut = cut_out(o->mn[k]); for (u32 j = 0; j < nm; j++) if (U32(tb, 60 * j + 4) == h) m = U32(ar, 4 * j); u32 t = ok(m) ? base_tex(m) : 0; if (!t) continue;
-        o->tex[k] = forge_graphics_registerTexture(t, (u32)VIEW[!weap && cut][0]); if (!o->tex[k]) continue; o->texp[k] = t; u32 kind = U32(m, 0x18) >> 22 & 0xFF; if (o->dye && !cut && kind == 3) o->inv[k] = forge_graphics_registerTexture(t, (u32)VIEW[1][0]);   // (the game colors the materials of this kind only)
+        if (o->texp[k] && !wait) continue; u32 h = jam(o->mn[k]), m = 0, cut = cut_out(o->mn[k]); for (u32 j = 0; j < nm; j++) if (U32(tb, 60 * j + 4) == h) m = U32(ar, 4 * j); u32 t = ok(m) ? base_tex(m) : 0; if (!t) continue; u32 t0 = t, own = 0; if (cut && !weap && cut_solid(m)) { cut = 0; own = iv_cut(o, k, cut_ref(m)); if (own) t = own; }
+        if (o->texp[k] == t) continue; if (o->texp[k]) { forge_graphics_unregisterTexture(o->tex[k]); if (o->inv[k]) forge_graphics_unregisterTexture(o->inv[k]); o->texp[k] = 0; o->inv[k] = 0; }
+        o->tex[k] = forge_graphics_registerTexture(t, (u32)VIEW[(!weap && cut) || own][0]); if (!o->tex[k]) continue; o->texp[k] = t; u32 kind = U32(m, 0x18) >> 22 & 0xFF; if (o->dye && !cut && kind == 3) o->inv[k] = forge_graphics_registerTexture(t0, (u32)VIEW[1][0]);   // (the game colors the materials of this kind only)
 #ifdef ZP_TEST
         forge_log(1, "[zonepaint] TEST %s %s kind %u dye %06X", o->nm, o->mn[k], kind, o->dye & 0xFFFFFF);
 #endif
