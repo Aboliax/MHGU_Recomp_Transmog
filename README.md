@@ -9,7 +9,7 @@ A Forge plugin for [MHGU Recomp](https://github.com/morerokk/MHGURecomp) (Monste
 
 Only looks change. Your gear's stats, skills and records stay as they are.
 
-You open it at any Item Box, under **Change Appearance**, or if you're cool, at **Shellmage** in the Hunters' Pub. It should work online too, though that has had limited testing: the looks are only for your own screen, and other players see your real gear.
+You open it at any Item Box, under **Change Appearance**, or if you're cool, at **Shellmage** in the Hunters' Pub. It works online too, with limited testing done so far: other players who have this mod see your transmog, and everyone else sees your real gear.
 
 ## Pictures
 
@@ -115,7 +115,8 @@ In Gear Painting:
 ## Good to know
 
 - The Item Box list's own rows (clothing, hairstyle, features, eye color) moved to the Customization page. **Change Armor Pigment** is left out, because a zone's color replaces it.
-- Online play should work, with limited testing done so far. Other players see your real gear, not your transmog or paint.
+- Online play has had limited testing so far. Players who have this mod (0.26 or newer) see each other's transmog, armor and weapon. Players without it see your real gear, and nothing changes for them. Paint, pigments, glow and body shape stay on your own screen. A new hairstyle shows for others after their next loading screen.
+- If your look uses a piece from another mod, players who don't have that mod see your real piece instead.
 - Shellmage's model and animation were made for this mod. His sunglasses are the game's own Shadow Shades, loaded from your game while you are in the Pub. If you don't want him there, delete the `npc` folder of the mod; everything else keeps working.
 - If another hunter near you wears the same piece, newly painted zones show up after the next loading screen.
 - Everything is kept in files of its own beside your save: `zonepaint.bin`, `pigments.bin`, `looks.bin`, `custom.bin` and `bodyshape.ini`. Name, gender, face and the other choices the game itself offers are written to your normal save.

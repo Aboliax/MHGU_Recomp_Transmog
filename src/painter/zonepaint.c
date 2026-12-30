@@ -32,7 +32,7 @@ extern void ImDrawList_PushTexture(void *dl, MuiTexRef t);
 extern void ImDrawList_PopTexture(void *dl);
 extern unsigned long long forge_graphics_registerTexture(u32 tex, u32 view);
 extern void forge_graphics_unregisterTexture(unsigned long long id);
-#define VERSION "0.25"
+#define VERSION "0.26"
 #define U32(p, o) (*(volatile u32 *)((p) + (o)))
 #define U8(p, o) (*(volatile u8 *)((p) + (o)))
 #define F32(p, o) (*(volatile float *)((p) + (o)))
@@ -373,12 +373,13 @@ static u32 req_plain(u32 pl, u32 slot, u32 model) {
     U32(p, 0x137C) = model; ((void (*)(u32, u32))(T + 0x306E98u))(p, 2); U32(pl, 0x2500) &= 0xFFFFFDFFu;
     ((void (*)(u32, u32, u32))(T + (((u32 (*)(u32))(T + 0x27B918u))(pl) ? 0x2837FCu : 0x2875C0u)))(pl, slot, model); return 1;
 }
-static u32 look_req(u32 pl, u32 slot, u32 model, u32 *flip); static u32 g_pvh;   // (the figure in our viewer)
+static u32 look_req(u32 pl, u32 slot, u32 model, u32 *flip); static void rem_asked(u32 pl, u32 slot, u32 model); static u32 g_pvh;   // (the figure in our viewer)
 static u32 g_fnow;   // the hunter whose sex is answered the other way round just now (looks.h)
 static u32 g_asked[9][3];   // what the game itself asked for last, before any transmog: the piece comes back by the same number (hunter, model; [2] the viewer's figure)
 u32 req_hook(u32 a, u32 b, u32 c, u32 d) {
     if (b < 9 && ok(a) && (((u32 (*)(u32))(T + 0x27BCD0u))(a) & 1)) { g_asked[b][0] = a; g_asked[b][1] = c; }
     if (b < 9 && a == g_pvh && a) g_asked[b][2] = c;
+    rem_asked(a, b, c);
     if (g_hold && a == g_hold) for (u32 i = 0; i < g_rn; i++) if (b == g_r[i].slot) return req_plain(a, b, g_r[i].bare);
     if (b > 8 || !ok(a)) return ((u32 (*)(u32, u32, u32, u32))g_oreq)(a, b, c, d);
     u32 f, m = look_req(a, b, c, &f); if (f) g_fnow = a; m = ((u32 (*)(u32, u32, u32, u32))g_oreq)(a, b, m, d); if (f) g_fnow = 0; return m;
@@ -687,6 +688,7 @@ static void strip(const Hint *h, u32 n, const char *busy) {
 #include "pigpage.h"
 #include "custpage.h"
 #include "looks.h"
+#include "netlook.h"
 #include "livecol.h"
 #include "viewer.h"
 static u32 g_ivtown;
@@ -853,7 +855,10 @@ EXPORT void forge_onUpdate(float dt) {
     g_dt = dt > 0 && dt < 0.2f ? dt : 0.016f; g_t += g_dt; if (g_t > 1000) g_t = 0; g_ms += (u32)(g_dt * 1000 + 0.5f);
     if (!g_loaded) { load(); return; }
     reload_step(); sm_step();
-    u32 pl = hunter(), pv = menu_hunter(); body_all(pl, pv); looks_step(pl); vw_step(pl); live_step(pl); if (g_open == 4 && pl) tm_step(pl); if (pl && pl == g_cpl) { cust_step(pl); } for (u32 i = 0; i < 9; i++) if (paints(i)) { if (pl) colour(pl, i, 0); if (pv) colour(pv, i, 9); } if ((g_unpig & 1) && pl && parts_free(pl)) { g_unpig &= ~1u; GF(0x289AE0u, pl); } if ((g_unpig & 2) && pv && ok(U32(pv, 0x13C4)) && parts_free(pv)) { g_unpig &= ~2u; GF(0x289AE0u, pv); }   // (the game's own paint does not run every frame everywhere)
+#ifdef ZP_TEST
+    net_test();
+#endif
+    u32 pl = hunter(), pv = menu_hunter(); body_all(pl, pv); looks_step(pl); net_step(pl); vw_step(pl); live_step(pl); if (g_open == 4 && pl) tm_step(pl); if (pl && pl == g_cpl) { cust_step(pl); } for (u32 i = 0; i < 9; i++) if (paints(i)) { if (pl) colour(pl, i, 0); if (pv) colour(pv, i, 9); } if ((g_unpig & 1) && pl && parts_free(pl)) { g_unpig &= ~1u; GF(0x289AE0u, pl); } if ((g_unpig & 2) && pv && ok(U32(pv, 0x13C4)) && parts_free(pv)) { g_unpig &= ~2u; GF(0x289AE0u, pv); }   // (the game's own paint does not run every frame everywhere)
     if (g_save && !--g_save && !save()) g_save = 120;
     if (g_livesave && !--g_livesave && !save_live()) g_livesave = 120;
     if (g_psave && !--g_psave && !save_pig()) g_psave = 120;

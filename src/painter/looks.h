@@ -1,7 +1,7 @@
 // Looks: what the hunter seems to wear. Nothing in the save changes: the game asks which piece a worn record looks like (0x13F060, the
 // place its own fused armor goes through) and gets the look's piece; the weapon's look goes in at the model request. A piece can be the
-// other gender's: the hunter's sex is answered the other way round only while that one part is asked for and loaded. Only the hunter who
-// plays here changes; other players see the real gear. Per character: what is worn, and the target set that is only tried on.
+// other gender's: the hunter's sex is answered the other way round only while that one part is asked for and loaded. The looks of
+// other players come in through netlook.h. Per character: what is worn, and the target set that is only tried on.
 #define F_LOOKS ":/looks.bin"
 typedef struct { u16 id; u8 sex, on; u32 nh; } Look;   // on: 0 nothing chosen, 1 the look; sex 0 male, 1 female; nh: its name, to find it again
 typedef struct { Look a[2][5], w[2][16]; char name[24]; } Chr;   // [0] worn, [1] target set; armor helm, body, arms, waist, legs; a weapon for each class
@@ -15,12 +15,13 @@ static int vtrying(void);
 static Look *look_of(Chr *c, u32 p, u32 cl, int tr) {   // p 0-4 armor, 5 weapon of class cl
     Look *t = p < 5 ? &c->a[1][p] : &c->w[1][cl & 15], *w = p < 5 ? &c->a[0][p] : &c->w[0][cl & 15]; return tr && t->on ? t : w;
 }
-static Look *look_for(u32 pl, u32 p) {   // of the hunter here, or of the one on Character Select
+static Look *rem_look(u32 pl, u32 p); static u32 rem_piece(u32 rec); static void rem_flip(u32 pl, u32 slot, u32 y);   // netlook.h
+static Look *look_for(u32 pl, u32 p) {   // of the hunter here, of the one on Character Select, or of another player's
     if (!ok(pl)) return 0;
     if (pl == g_lpl) return g_cs3 < 0 ? 0 : look_of(&g_ch3[g_cs3], p, wclass(pl), trying());
     if (g_pvh && pl == g_pvh) return g_cs3 < 0 ? 0 : look_of(&g_ch3[g_cs3], p, wclass(pl), vtrying());
     if (!g_lpl && g_pvi && U32(pl, 0x13C4) == g_pvi) return look_of(&g_ch3[g_pvs], p, wclass(pl), 0);
-    return 0;
+    return rem_look(pl, p);
 }
 static u32 look_model(Look *l, u32 p, u32 cl) { u32 o = l && l->on == 1 ? gear(p < 5 ? p + 1 : 7 + cl, l->id) : 0; return o ? vc_(o, 0x30) : 0; }
 static u32 real_sex(u32 pl) { u32 i = U32(pl, 0x13C4); return ok(i) ? U8(i, C_SEX) == 1 : 0; }
@@ -70,12 +71,13 @@ u32 piece_hook(u32 eq, u32 rec) {
     u32 (*orig)(u32, u32) = (u32 (*)(u32, u32))g_o_piece; if (under(g_real, 0x400)) return orig(eq, rec); u32 in_ = g_lpl && ok(g_lpl) ? U32(g_lpl, 0x13C4) : g_pvi;
     int vw = 0; if (g_pvh) { u32 a = U32(g_pvh, 0x13C4), b = g_vw + 0x124; if (ok(a) && rec - a < 0x200) { in_ = a; vw = 1; } else if (rec - b < 0x200) { in_ = b; vw = 1; } }
     if (ok(in_)) { u32 d = rec - (in_ + 0x18), i = d / 0x2C; if (d < 7 * 0x2C && i * 0x2C == d && i > 0 && i < 6) { Chr *c = g_lpl ? g_cs3 < 0 ? 0 : &g_ch3[g_cs3] : &g_ch3[g_pvs]; Look *l = c ? look_of(c, i - 1, 0, vw ? vtrying() : g_lpl && trying()) : 0; u32 o = l && l->on == 1 ? gear(i, l->id) : 0; if (o) return o; } }
-    return orig(eq, rec);
+    u32 o = rem_piece(rec); return o ? o : orig(eq, rec);
 }
 u32 sexq_hook(u32 pl) { u32 s = ((u32 (*)(u32))g_o_sexq)(pl); return g_fnow == pl ? s ^ 1 : s; }
 void part_hook(u32 pl, u32 slot, u32 part) {
     void (*orig)(u32, u32, u32) = (void (*)(u32, u32, u32))g_o_part; u32 w = pl == g_lpl ? 0 : 1, m = ok(part) ? U32(part, 0x137C) : ~0u, y = slot < 5 && m < 0x1000 && flips(pl, slot, m);
     if (slot < 5 && m != ~0u && (!w || !g_lpl || pl == g_pvh)) { if (y) g_flp[w] |= 1u << slot; else g_flp[w] &= ~(1u << slot); }
+    if (w && m != ~0u) rem_flip(pl, slot, y);
     if (!y) { orig(pl, slot, part); return; }
     g_fnow = pl; orig(pl, slot, part); g_fnow = 0;
 }

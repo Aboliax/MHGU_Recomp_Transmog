@@ -221,7 +221,7 @@ static void tm_page(u32 pl) {
     }
     if (button_k(mui_r(982, 454, 266, 32), "Wear these looks", MUI_BTN_NORTH, "Puts the target on for good. You need one of each piece in your box, in any version. Your real gear and its skills stay.") || (ready && in->pressed[MUI_BTN_NORTH])) if (ready) {
         u32 n = 0, no = 0; for (u32 p = 0; p < 6; p++) { Look *l = p < 5 ? &c->a[1][p] : &c->w[1][cl], *w = p < 5 ? &c->a[0][p] : &c->w[0][cl]; if (l->on == 1) { if (!(p < 5 ? own_like(p, row_of(p, l->id), l->id) : owned(7 + cl, l->id))) no++; else { *w = *l; n++; } } }
-        g_msg = no && n ? "Worn, except for the gray pieces: you do not own those." : no ? "You do not own the gray pieces yet." : n ? "You wear these looks now. Others online still see your real gear." : "The target is empty."; if (n) { g_lsave = 1; g_tref++; looks_changed(); }
+        g_msg = no && n ? "Worn, except for the gray pieces: you do not own those." : no ? "You do not own the gray pieces yet." : n ? "You wear these looks now. Others online see them too, if they have this mod." : "The target is empty."; if (n) { g_lsave = 1; g_tref++; looks_changed(); }
     }
     { float k2 = key(980, 496, 22, MUI_BTN_PLUS); if (row_v(mui_r(984 + k2, 492, 272 - k2, 30), "Show", g_view ? "What you wear" : "Target", "") || in->pressed[MUI_BTN_PLUS]) { g_view = !g_view; g_vd = 0x3F; g_vs = 0; } }
     if (button(mui_r(982, 532, 266, 30), "Empty the target", 0, "Every part goes back to what you wear.") && ready) { for (u32 p = 0; p < 5; p++) c->a[1][p].on = 0; c->w[1][cl].on = 0; looks_show(); }
