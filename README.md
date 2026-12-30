@@ -106,9 +106,11 @@ In Gear Painting:
 | L1, R1 | Zone before, next zone |
 | Left button | Undo |
 | Top button | Next tool |
+| L3 | Tap: copy the settings of all zones. Hold: paste them on another piece. On a keyboard Ctrl + C and Ctrl + V |
 
 - **Island** paints a whole connected part, **Triangle** one triangle at a time.
 - **Suggest zones** makes a first guess for the whole piece, by the colors of its textures and the shape of its parts. Set how many zones you want with **-** and **+**, then fix what it got wrong with Island and Triangle. Undo takes the whole guess back.
+- **Copy** and **Paste** carry the settings of all zones over to another piece: colors, pigments, glow and the other switches. What is painted on the piece stays as it is. Undo takes a paste back.
 - **Whiteout** gives a clean color, **Invert** does the same with light and dark swapped, and **Glow** adds light in the zone's color.
 - **Match color** recolors only the pixels near a color you pick inside a zone, for example just the trim, and leaves the rest alone or gives it a second color. It needs the shader module.
 - **Colors only** hides the textures so the zones stand out.

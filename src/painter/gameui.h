@@ -99,7 +99,7 @@ static void g_tag(MuiRect r) {   // the black strip behind the button names
 // ---- button symbols: mhui's shapes, own ones for the two small middle buttons, key caps when keyboard and mouse were used last
 static u32 g_kb; static int g_wheel;
 static const char *key_cap(int g) {
-    static const char *const K[MUI_BTN_N] = {"Click", "Bksp", "F", "R", 0, "X", "Q", "E", "Wheel", "Wheel", "V", "C"};
+    static const char *const K[MUI_BTN_N] = {"Click", "Bksp", "F", "R", "Ctrl C", "X", "Q", "E", "Wheel", "Wheel", "V", "C"};
     return !g_kb ? 0 : g < MUI_BTN_N ? K[g] : g == MUI_GLYPH_LSTICK ? "Mouse" : g == MUI_GLYPH_RSTICK ? "Right drag" : 0;
 }
 static float key_w(float h, int g) {

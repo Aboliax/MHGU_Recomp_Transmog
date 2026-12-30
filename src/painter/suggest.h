@@ -78,8 +78,8 @@ static u32 sg_cut(u32 k) {   // the zones for k of them, largest first, into Zn;
 
 // ---- the pictures: one level of at most 128 x 128 out of a texture file, unpacked in small steps. An added game's picture has up to 5 MB,
 // and only the end of it is wanted: what is unpacked goes through a 32 KB ring and the wanted bytes are kept on the way.
-typedef struct { u32 (*rd)(u32 off, u8 *b, u32 n); u32 off, left, raw, size, pos, bb, bn, ip, in, st, last, err, cap0, capn, w, h, fmt, lev; } SgT;   // st: 0 a block's head, 1 stored, 2 packed, 3 done
-static SgT Sgt; static u8 Sgin[16384], Sgring[32768], Sgcap[16384 + 512]; static u32 Sgst; static u16 Sgl[1024], Sgq[512]; static InfHuff Sgh, Sgk; static float Sglab[128 * 128][3];
+typedef struct { u32 (*rd)(u32 off, u8 *b, u32 n); u32 off, left, raw, size, pos, bb, bn, ip, in, st, last, err, cap0, capn, w, h, fmt, lev, dim; u8 *o; } SgT;   // st: 0 a block's head, 1 stored, 2 packed, 3 done. dim: the largest level wanted; above 128 it is kept in Sgroom's memory (o)
+static u8 *(*Sgroom)(u32 n); static SgT Sgt; static u8 Sgin[16384], Sgring[32768], Sgcap[16384 + 512]; static u32 Sgst; static u16 Sgl[1024], Sgq[512]; static InfHuff Sgh, Sgk; static float Sglab[128 * 128][3];
 static u32 sg_byte(void) { SgT *t = &Sgt; if (t->ip == t->in) { u32 n = t->left < sizeof Sgin ? t->left : sizeof Sgin; if (!n || !t->rd(t->off, Sgin, n)) { t->err = 1; return 0; } t->off += n; t->left -= n; t->ip = 0; t->in = n; } return Sgin[t->ip++]; }
 static void sg_need(u32 n) { while (Sgt.bn < n) { if (Sgt.ip == Sgt.in && !Sgt.left) { Sgt.bn += 8; if (Sgt.bn > 64 + n) Sgt.err = 1; continue; } Sgt.bb |= sg_byte() << Sgt.bn; Sgt.bn += 8; if (Sgt.err) return; } }   // (at the very end zeros follow)
 static u32 sg_bits(u32 n) { if (!n) return 0; sg_need(n); u32 v = Sgt.bb & ((1u << n) - 1); Sgt.bb >>= n; Sgt.bn -= n; return v; }
@@ -96,13 +96,14 @@ static u32 sg_sym(const InfHuff *h, const u16 *l, u32 bits) {
 static void sg_head(void) {   // the file's head is here: which part to keep (it can begin within these 128 bytes)
     SgT *t = &Sgt; const u8 *b = Sgcap; u32 q = r32(b + 8), f = r32(b + 12) >> 8 & 255, mips = q & 63, w = q >> 6 & 0x1FFF, h = q >> 19, l = 0, tot = r32(b + 16);
     if (r32(b) != 0x00584554 || !mips || mips > 16 || (f != 0x13 && f != 0x17) || tot > t->size) { t->err = 3; return; }
-    while (l + 1 < mips && ((w >> l) > 128 || (h >> l) > 128)) l++;
-    w >>= l; h >>= l; if (!w) w = 1; if (!h) h = 1; if (w > 128 || h > 128 || (w & (w - 1)) || (h & (h - 1))) { t->err = 4; return; }
-    t->w = w; t->h = h; t->fmt = f; u32 end = l + 1 < mips ? r32(b + 0x14 + 4 * l + 4) : tot; t->cap0 = t->size - tot + r32(b + 0x14 + 4 * l); t->capn = t->size - tot + end - t->cap0; if (t->capn > 16384) t->capn = 16384; t->lev = l; for (u32 k = t->cap0; k < 128; k++) Sgcap[k - t->cap0] = Sgcap[k];
+    while (l + 1 < mips && ((w >> l) > t->dim || (h >> l) > t->dim)) l++;
+    if ((w >> l) > 128 || (h >> l) > 128) { u32 n = (l + 1 < mips ? r32(b + 0x14 + 4 * l + 4) : tot) - r32(b + 0x14 + 4 * l); u8 *o = Sgroom && n <= t->size ? Sgroom(n) : 0; if (o) { for (u32 k = 0; k < 128; k++) o[k] = Sgcap[k]; t->o = o; } else while (l + 1 < mips && ((w >> l) > 128 || (h >> l) > 128)) l++; }
+    u32 top = t->o == Sgcap ? 128 : t->dim; w >>= l; h >>= l; if (!w) w = 1; if (!h) h = 1; if (w > top || h > top || (w & (w - 1)) || (h & (h - 1))) { t->err = 4; return; }
+    t->w = w; t->h = h; t->fmt = f; u32 end = l + 1 < mips ? r32(b + 0x14 + 4 * l + 4) : tot; t->cap0 = t->size - tot + r32(b + 0x14 + 4 * l); t->capn = t->size - tot + end - t->cap0; if (t->o == Sgcap && t->capn > 16384) t->capn = 16384; t->lev = l; for (u32 k = t->cap0; k < 128; k++) t->o[k - t->cap0] = t->o[k];
 }
-static inline void sg_out(u32 c) { SgT *t = &Sgt; Sgring[t->pos & 32767] = (u8)c; u32 k = t->pos++ - t->cap0; if (k < t->capn) { Sgcap[k] = (u8)c; if (!t->w && k == 127) sg_head(); } }
+static inline void sg_out(u32 c) { SgT *t = &Sgt; Sgring[t->pos & 32767] = (u8)c; u32 k = t->pos++ - t->cap0; if (k < t->capn) { t->o[k] = (u8)c; if (!t->w && k == 127) sg_head(); } }
 static void sg_open(u32 (*rd)(u32, u8 *, u32), u32 off, u32 cs, u32 size) {
-    SgT z = {0}; Sgt = z; Sgt.rd = rd; Sgt.off = off; Sgt.left = cs; Sgt.size = size; Sgt.raw = cs == size; Sgt.capn = 128; if (!Sgt.raw) { sg_byte(); sg_byte(); }
+    SgT z = {0}; Sgt = z; Sgt.rd = rd; Sgt.off = off; Sgt.left = cs; Sgt.size = size; Sgt.raw = cs == size; Sgt.capn = Sgt.dim = 128; Sgt.o = Sgcap; if (!Sgt.raw) { sg_byte(); sg_byte(); }
 }
 static int sg_more(u32 budget) {   // 1: not yet, 0: the picture is there (or err)
     SgT *t = &Sgt; u32 stop = t->pos + budget;
