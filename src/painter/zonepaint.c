@@ -32,7 +32,7 @@ extern void ImDrawList_PushTexture(void *dl, MuiTexRef t);
 extern void ImDrawList_PopTexture(void *dl);
 extern unsigned long long forge_graphics_registerTexture(u32 tex, u32 view);
 extern void forge_graphics_unregisterTexture(unsigned long long id);
-#define VERSION "0.29"
+#define VERSION "0.29.1"
 #define U32(p, o) (*(volatile u32 *)((p) + (o)))
 #define U8(p, o) (*(volatile u8 *)((p) + (o)))
 #define F32(p, o) (*(volatile float *)((p) + (o)))

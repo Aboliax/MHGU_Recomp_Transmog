@@ -64,7 +64,7 @@ Your *game folder* below is the one with `mhgurecomp.exe` in it. Close the game 
 
 ### 1. The mod
 
-1. Download the newest `MHGU-Transmog` zip from [Releases](https://github.com/Aboliax/MHGU_Recomp_Transmog/releases/latest) and unpack it into your game folder. It holds a `mods` and an `engine_modules` folder.
+1. Download the newest `MHGU-Transmog` zip from [Releases](../../releases/latest) and unpack it into your game folder. It holds a `mods` and an `engine_modules` folder.
 2. Check the result. You should end up with `mods\zone-painter\romfs\nativeNX\plugins\zonepaint.nro`, and Shellmage's files in `mods\zone-painter\romfs\nativeNX\npc\shellmage`.
 3. If you have a `mods\load_order.txt`, add a line `zone-painter` to it. Only listed mods load when that file exists. If you don't have one, there is nothing to do.
 

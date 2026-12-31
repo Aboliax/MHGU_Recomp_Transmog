@@ -6,6 +6,7 @@
 typedef struct { u16 id; u8 sex, on; u32 nh; } Look;   // on: 0 nothing chosen, 1 the look; sex 0 male, 1 female; nh: its name, to find it again
 typedef struct { Look a[2][5], w[2][16]; char name[24]; } Chr;   // [0] worn, [1] target set; armor helm, body, arms, waist, legs; a weapon for each class
 static Chr g_ch3[3]; static int g_cs3 = -1; static int g_cslast = -1; static u32 g_vw, g_pvh, g_vd, g_vs, g_lsave, g_lkd, g_lkw, g_lpl, g_pvi, g_pvs, g_flp[2]; static void *g_o_piece, *g_o_sexq, *g_o_part, *g_o_prev;
+static char g_sname[3][24];   // the names in the save
 static const u8 P2S[5] = {4, 0, 1, 2, 3}; static const char *const PF[5] = {"helm", "body", "arm", "wst", "leg"};
 static u32 got(u32 o) { u32 g = U32(T + o, 0), m = g > T && g < T + 0x4000000u ? U32(g, 0) : g; return ok(m) ? m : 0; }   // (a global, or the pointer to one)
 static u32 vc_(u32 o, u32 v) { return ((u32 (*)(u32))U32(U32(o, 0), v))(o); }
@@ -16,8 +17,20 @@ static Look *look_of(Chr *c, u32 p, u32 cl, int tr) {   // p 0-4 armor, 5 weapon
     Look *t = p < 5 ? &c->a[1][p] : &c->w[1][cl & 15], *w = p < 5 ? &c->a[0][p] : &c->w[0][cl & 15]; return tr && t->on ? t : w;
 }
 static Look *rem_look(u32 pl, u32 p); static u32 rem_piece(u32 rec); static void rem_flip(u32 pl, u32 slot, u32 y);   // netlook.h
+// After a loading screen the hunter is a new object, and the game asks for its pieces before looks_step has seen it: the character is known
+// by then (the one from before the loading, else the one Character Select showed last), so the look goes on at once and the real gear never shows.
+static int g_cskeep = -1; static u32 g_adopted;
+static void adopt(void) {
+    if (g_lpl) return; u32 pl = hunter(), in_ = pl ? U32(pl, 0x13C4) : 0; if (!ok(in_) || !U8(in_, C_NAME)) return;
+    int c = g_cskeep >= 0 ? g_cskeep : g_cslast; if (c < 0) return; const char *nm = g_cskeep >= 0 ? g_ch3[c].name : g_sname[c]; if (!nm[0]) return;
+    for (u32 i = 0; i < 23; i++) { if ((u8)nm[i] != U8(in_, C_NAME + i)) return; if (!nm[i]) break; }
+    g_flp[0] = 0; g_cs3 = c; g_adopted = pl; g_lpl = pl;
+#ifdef ZP_TEST
+    forge_log(1, "[zonepaint] TEST adopted %d", c);
+#endif
+}
 static Look *look_for(u32 pl, u32 p) {   // of the hunter here, of the one on Character Select, or of another player's
-    if (!ok(pl)) return 0;
+    if (!ok(pl)) return 0; adopt();
     if (pl == g_lpl) return g_cs3 < 0 ? 0 : look_of(&g_ch3[g_cs3], p, wclass(pl), trying());
     if (g_pvh && pl == g_pvh) return g_cs3 < 0 ? 0 : look_of(&g_ch3[g_cs3], p, wclass(pl), vtrying());
     if (!g_lpl && g_pvi && U32(pl, 0x13C4) == g_pvi) return look_of(&g_ch3[g_pvs], p, wclass(pl), 0);
@@ -70,7 +83,7 @@ static void paint_look(u32 pl, u32 s, void *orig) {
     ((void (*)(u32, u32))orig)(pl, s); if (g_pcsp == (u32)&here) g_pcsp = 0;
 }
 u32 piece_hook(u32 eq, u32 rec) {
-    u32 (*orig)(u32, u32) = (u32 (*)(u32, u32))g_o_piece; if (under(g_real, 0x400)) return orig(eq, rec); u32 in_ = g_lpl && ok(g_lpl) ? U32(g_lpl, 0x13C4) : g_pvi;
+    u32 (*orig)(u32, u32) = (u32 (*)(u32, u32))g_o_piece; if (under(g_real, 0x400)) return orig(eq, rec); adopt(); u32 in_ = g_lpl && ok(g_lpl) ? U32(g_lpl, 0x13C4) : g_pvi;
     int vw = 0; if (g_pvh) { u32 a = U32(g_pvh, 0x13C4), b = g_vw + 0x124; if (ok(a) && rec - a < 0x200) { in_ = a; vw = 1; } else if (rec - b < 0x200) { in_ = b; vw = 1; } }
     if (ok(in_)) { u32 d = rec - (in_ + 0x18), i = d / 0x2C; if (d < 7 * 0x2C && i * 0x2C == d && i > 0 && i < 6) { Chr *c = g_lpl ? g_cs3 < 0 ? 0 : &g_ch3[g_cs3] : &g_ch3[g_pvs]; Look *l = c ? look_of(c, i - 1, 0, vw ? vtrying() : g_lpl && trying()) : 0; u32 o = l && l->on == 1 ? gear(i, l->id) : 0; if (o) return o; } }
     u32 o = rem_piece(rec); return o ? o : orig(eq, rec);
@@ -83,9 +96,8 @@ void part_hook(u32 pl, u32 slot, u32 part) {
     if (!y) { orig(pl, slot, part); return; }
     g_fnow = pl; orig(pl, slot, part); g_fnow = 0;
 }
-static char g_sname[3][24];   // the names in the save
 u32 prev_hook(u32 mgr, u32 slot, u32 info) {   // Character Select takes a character's figure out of the save
-    if (slot < 3) { g_cslast = (int)slot; u32 mh = menu_hunter(); g_pvi = mh ? U32(mh, 0x13C4) : 0; g_pvs = slot; u32 img = ok(mgr) ? U32(mgr, 0x28) : 0; for (u32 k = 0; ok(img) && k < 3; k++) { u32 a = img + U32(img, 0x10 + 4 * k); for (u32 i = 0; i < 24; i++) g_sname[k][i] = U8(img, 4 + k) ? (char)U8(a, i) : 0; } } return ((u32 (*)(u32, u32, u32))g_o_prev)(mgr, slot, info);
+    if (slot < 3) { g_cslast = (int)slot; g_cskeep = -1; u32 mh = menu_hunter(); g_pvi = mh ? U32(mh, 0x13C4) : 0; g_pvs = slot; u32 img = ok(mgr) ? U32(mgr, 0x28) : 0; for (u32 k = 0; ok(img) && k < 3; k++) { u32 a = img + U32(img, 0x10 + 4 * k); for (u32 i = 0; i < 24; i++) g_sname[k][i] = U8(img, 4 + k) ? (char)U8(a, i) : 0; } } return ((u32 (*)(u32, u32, u32))g_o_prev)(mgr, slot, info);
 }
 static u32 look_req(u32 pl, u32 slot, u32 model, u32 *flip) {   // (from req_hook) the model that goes on
     *flip = slot < 5 && flips(pl, slot, model); if (slot < 7) return model;
@@ -132,8 +144,10 @@ static int looks_busy(void) { return g_lkd || g_lkw || g_step; }
 static u32 g_lks;
 static void looks_changed(void) { g_lks = 0; g_lkd = 0x1F; g_lkw = 1; g_vd = 0x3F; g_vs = 0; }
 static void looks_step(u32 pl) {   // every frame: puts on what is not on yet, one thing after the other
-    static u32 was, wt, wcl; g_lpl = pl; if (!pl) { g_cs3 = -1; g_flp[0] = 0; was = 0; return; }
-    if (pl != was) { was = pl; g_flp[0] = 0; } if (g_cs3 < 0) { static u32 w; if (w) { w--; return; } w = 60; who_is(pl); if (g_cs3 < 0) return; }
+    static u32 was, wt, wcl; if (!pl) { if (g_cs3 >= 0) g_cskeep = g_cs3; g_lpl = g_adopted = 0; g_cs3 = -1; g_flp[0] = 0; was = 0; return; }
+    if (pl != g_lpl) { adopt(); if (pl != g_lpl) { if (g_lpl) g_flp[0] = 0; g_lpl = pl; } }
+    if (pl != was) { was = pl; g_lkd = 0x1F; g_lkw = 1; if (g_adopted != pl) g_flp[0] = 0; else if (g_cskeep < 0) g_cs3 = -1; }   // (a character's first time: who_is also looks up its gear by name)
+    if (g_cs3 < 0) { static u32 w; if (w) { w--; return; } who_is(pl); if (g_cs3 < 0) { w = 60; return; } g_cskeep = g_cs3; }
     u32 t = (u32)trying(), cl = wclass(pl); if (t != wt || cl != wcl) { wt = t; if (cl != wcl) { wcl = cl; g_lkw = 1; if (g_lkw && ok(g_tser)) { names_get(cl); Chr *c = &g_ch3[g_cs3]; for (u32 s = 0; ok(g_twpn) && cl < 15 && s < 2; s++) look_refind(&c->w[s][cl], 5); } } else looks_changed(); }
     if (!g_lkd && !g_lkw) return; if (g_step || !parts_free(pl)) return;
     static u32 n; Chr *c = &g_ch3[g_cs3];
